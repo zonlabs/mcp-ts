@@ -28,6 +28,14 @@ export const PRESETS: PresetServer[] = [
     metadata: { category: "documentation", provider: "context7" },
   },
   {
+    name: "Floo",
+    url: "https://api.getfloo.com/mcp",
+    description:
+      "Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage",
+    auth: { type: "bearer", token: "your-floo-api-key" },
+    metadata: { category: "deployment", provider: "floo" },
+  },
+  {
     name: "GitHub MCP",
     url: "https://mcp.github.com/mcp",
     description: "Manage repositories, pull requests, issues, and code search",
