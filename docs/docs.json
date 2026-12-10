@@ -76,7 +76,8 @@
             "group": "Examples",
             "pages": [
               "examples",
-              "examples/build-mcp-agent"
+              "examples/build-mcp-agent",
+              "examples/connect-floo"
             ]
           },
           {
