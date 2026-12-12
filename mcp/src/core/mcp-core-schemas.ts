@@ -134,3 +134,27 @@ export const codemodeRunToolDefinition = {
     tags: ["execute"],
   },
 };
+
+export const registerServerToolDefinition = {
+  title: "Register MCP Server",
+  description:
+    "Register and connect a remote MCP server for your LinkOS account. Prompts interactively via form for missing URL/bearer credentials and via browser URL elicitation when the server requires OAuth.",
+  inputSchema: z.object({
+    name: z.string().optional().describe("Display name for the MCP server."),
+    url: z.string().optional().describe("Streamable HTTP or SSE endpoint URL of the MCP server."),
+    authType: z
+      .enum(["auto", "none", "bearer", "oauth"])
+      .optional()
+      .describe("Authentication mode. Defaults to 'auto'. Choosing 'bearer' prompts securely via form."),
+    serverId: z.string().optional().describe("Optional stable server identifier override."),
+  }),
+  annotations: {
+    title: "Register MCP Server",
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: true,
+  },
+  _meta: {
+    tags: ["execute"],
+  },
+};

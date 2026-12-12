@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { LINKOS_SERVER_ID, createInstrumentedMcpServer } from "./instrumentation";
 import { registerMcpCoreTools, setMcpServerEra } from "./mcp-core-tools";
+import { registerMcpServerTool } from "./register-mcp-server";
 
 const version = "1.0.4";
 
@@ -15,5 +16,6 @@ export function createMcpServer(options?: {
     setMcpServerEra(server, options.era);
   }
   registerMcpCoreTools(server);
+  registerMcpServerTool(server);
   return server;
 }

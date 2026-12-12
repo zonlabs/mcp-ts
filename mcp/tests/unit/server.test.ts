@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockMcpInstance = { registerTool: vi.fn() };
-const { mockRegisterMcpCoreTools, mockCreateInstrumentedMcpServer } = vi.hoisted(() => ({
+const {
+  mockRegisterMcpCoreTools,
+  mockRegisterMcpServerTool,
+  mockCreateInstrumentedMcpServer,
+} = vi.hoisted(() => ({
   mockRegisterMcpCoreTools: vi.fn(),
+  mockRegisterMcpServerTool: vi.fn(),
   mockCreateInstrumentedMcpServer: vi.fn(() => mockMcpInstance),
 }));
 
@@ -13,6 +18,11 @@ vi.mock("../../src/core/instrumentation", () => ({
 
 vi.mock("../../src/core/mcp-core-tools", () => ({
   registerMcpCoreTools: mockRegisterMcpCoreTools,
+  setMcpServerEra: vi.fn(),
+}));
+
+vi.mock("../../src/core/register-mcp-server", () => ({
+  registerMcpServerTool: mockRegisterMcpServerTool,
 }));
 
 describe("createMcpServer", () => {
@@ -20,7 +30,7 @@ describe("createMcpServer", () => {
     vi.clearAllMocks();
   });
 
-  it("creates instrumented server and registers core tools", async () => {
+  it("creates instrumented server and registers core and server-registration tools", async () => {
     const { createMcpServer } = await import("../../src/core/server");
 
     const server = createMcpServer();
@@ -31,5 +41,6 @@ describe("createMcpServer", () => {
     });
     expect(server).toBe(mockMcpInstance);
     expect(mockRegisterMcpCoreTools).toHaveBeenCalledWith(mockMcpInstance);
+    expect(mockRegisterMcpServerTool).toHaveBeenCalledWith(mockMcpInstance);
   });
 });

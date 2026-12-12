@@ -8,6 +8,7 @@ export type RequestContext = {
   userId?: string;
   requestId?: string;
   mcpSessionId?: string;
+  origin?: string;
   scopes?: string[];
   env?: Record<string, unknown>;
   executionCtx?: WorkerExecutionContext;

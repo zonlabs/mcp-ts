@@ -9,6 +9,7 @@ import {
 } from "@mcp-ts/tool-router";
 import { createWorkflowCodeModeRuntime } from "./codemode-runtime";
 import { getRequestContext } from "./request-context";
+import { readInputRequiredOptions, setMcpServerEra } from "./elicitation";
 import { asJsonObject, errorResponse, jsonResponse } from "./tool-result";
 import { withDownstreamToolAnalytics } from "./instrumentation";
 import { publishRemoteCatalogForUser } from "./bridge-session-access";
@@ -117,69 +118,7 @@ async function withToolRouter<T>(
   });
 }
 
-const serverEraMap = new WeakMap<object, "modern" | "legacy">();
-
-/** Records the negotiated protocol era (`modern` 2026-07-28 or `legacy` 2025) for a server instance. */
-export function setMcpServerEra(server: object, era: "modern" | "legacy"): void {
-  serverEraMap.set(server, era);
-}
-
-function readInputRequiredOptions(
-  server: object,
-  extra: unknown,
-): { allowInputRequired: true; requestState?: string; inputResponses?: Record<string, unknown> } | undefined {
-  const extraReq = (
-    extra as
-      | {
-          mcpReq?: {
-            inputResponses?: Record<string, unknown>;
-            requestState?: (() => unknown) | string;
-            envelope?: Record<string, unknown>;
-          };
-        }
-      | undefined
-  )?.mcpReq;
-
-  const rawRequestState =
-    typeof extraReq?.requestState === "function"
-      ? extraReq.requestState()
-      : extraReq?.requestState;
-  const requestState =
-    typeof rawRequestState === "string" && rawRequestState.length > 0
-      ? rawRequestState
-      : undefined;
-  const inputResponses =
-    extraReq?.inputResponses &&
-    typeof extraReq.inputResponses === "object" &&
-    !Array.isArray(extraReq.inputResponses)
-      ? extraReq.inputResponses
-      : undefined;
-
-  const isModern = serverEraMap.get(server) === "modern";
-  if (!isModern && requestState === undefined && inputResponses === undefined) {
-    return undefined;
-  }
-
-  // Respect explicit 2026-07-28 clientCapabilities: if caller declared capabilities
-  // without `elicitation` (and is not submitting continuation state), don't emit input_required.
-  const declaredCaps = extraReq?.envelope?.["io.modelcontextprotocol/clientCapabilities"] as
-    | { elicitation?: unknown }
-    | undefined;
-  if (
-    declaredCaps !== undefined &&
-    !declaredCaps?.elicitation &&
-    requestState === undefined &&
-    inputResponses === undefined
-  ) {
-    return undefined;
-  }
-
-  return {
-    allowInputRequired: true,
-    ...(requestState !== undefined ? { requestState } : {}),
-    ...(inputResponses !== undefined ? { inputResponses } : {}),
-  };
-}
+export { setMcpServerEra };
 
 export function registerMcpCoreTools(server: McpServer): void {
   // 1. List Servers

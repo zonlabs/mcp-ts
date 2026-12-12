@@ -46,6 +46,7 @@ export function createMcpRoutes(
     const userId = c.get("userId");
     const scopes = c.get("scopes") ?? [];
     const mcpSessionId = c.req.header("mcp-session-id") ?? undefined;
+    const origin = new URL(c.req.url).origin;
     const executionCtx = c.executionCtx as WorkerExecutionContext;
 
     return runWithRequestContext(
@@ -54,6 +55,7 @@ export function createMcpRoutes(
         requestId,
         scopes,
         mcpSessionId,
+        origin,
         env: c.env,
         executionCtx,
       },

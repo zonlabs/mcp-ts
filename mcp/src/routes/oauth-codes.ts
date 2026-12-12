@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { createClient } from "@mcp-ts/client";
 import {
   OAuthCodeStore,
   OAuthCodeStoreEnv,
@@ -50,30 +51,58 @@ function isAllowedRedirect(next: string): boolean {
   return loopback.has(url.hostname);
 }
 
-function renderLoginError(message: string): Response {
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderStatusPage(options: {
+  title: string;
+  heading: string;
+  message: string;
+  success: boolean;
+  status?: number;
+}): Response {
+  const icon = options.success ? "✓" : "✕";
+  const iconBg = options.success ? "#dcfce7" : "#fee2e2";
+  const iconColor = options.success ? "#16a34a" : "#dc2626";
   const html = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>LinkOS — Sign-in failed</title>
+<head><meta charset="utf-8"><title>${escapeHtml(options.title)}</title>
 <style>
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
-.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 10px 30px rgba(15,23,42,.08);padding:48px 40px;text-align:center;max-width:420px}
-.icon{width:48px;height:48px;border-radius:50%;background:#fee2e2;color:#dc2626;font-size:24px;line-height:48px;margin:0 auto 20px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 10px 30px rgba(15,23,42,.08);padding:48px 40px;text-align:center;max-width:440px}
+.icon{width:48px;height:48px;border-radius:50%;background:${iconBg};color:${iconColor};font-size:24px;line-height:48px;margin:0 auto 20px}
 h1{font-size:20px;color:#0f172a;margin:0 0 8px;font-weight:600}
 p{color:#475569;font-size:15px;line-height:1.5;margin:0 0 24px;word-break:break-word}
 .brand{color:#94a3b8;font-size:13px}
 </style></head>
 <body>
 <div class="card">
-<div class="icon">✕</div>
-<h1>Sign-in failed</h1>
-<p>${message}</p>
+<div class="icon">${icon}</div>
+<h1>${escapeHtml(options.heading)}</h1>
+<p>${escapeHtml(options.message)}</p>
 <div class="brand">LinkOS</div>
 </div>
 </body>
 </html>`;
   return new Response(html, {
-    status: 400,
+    status: options.status ?? (options.success ? 200 : 400),
     headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
+function renderLoginError(message: string): Response {
+  return renderStatusPage({
+    title: "LinkOS — Sign-in failed",
+    heading: "Sign-in failed",
+    message,
+    success: false,
+    status: 400,
   });
 }
 
@@ -262,6 +291,86 @@ app.get("/callback", async (c) => {
   const target = new URL(signIn.next);
   target.searchParams.set("code", oneTimeCode);
   return Response.redirect(target.toString(), 302);
+});
+
+/**
+ * Completes downstream MCP server OAuth initiated via URL elicitation in
+ * `register_mcp_server`. Resolves the single-use `state -> { userId, serverId }`
+ * binding stored in OAUTH_CODES and calls `finishAuth`.
+ */
+app.get("/mcp-callback", async (c) => {
+  const oauthError = c.req.query("error");
+  if (oauthError) {
+    const desc = c.req.query("error_description") ?? oauthError;
+    return renderStatusPage({
+      title: "LinkOS — MCP authorization failed",
+      heading: "MCP authorization failed",
+      message: desc,
+      success: false,
+      status: 400,
+    });
+  }
+
+  const code = c.req.query("code") ?? "";
+  const state = c.req.query("state") ?? "";
+  const iss = c.req.query("iss") ?? undefined;
+  if (!code || !state) {
+    return renderStatusPage({
+      title: "LinkOS — MCP authorization failed",
+      heading: "Missing authorization parameters",
+      message: "Missing code or state parameter from OAuth callback.",
+      success: false,
+      status: 400,
+    });
+  }
+
+  const pending = await codeStub(c).takeMcpOAuth(state);
+  if (!pending) {
+    return renderStatusPage({
+      title: "LinkOS — MCP authorization failed",
+      heading: "Authorization session expired",
+      message: "This authorization session is invalid or expired. Please restart server registration in your MCP client.",
+      success: false,
+      status: 400,
+    });
+  }
+
+  try {
+    const sdkClient = createClient();
+    const server = await sdkClient.mcpServers.finishAuth({
+      userId: pending.userId,
+      serverId: pending.serverId,
+      code,
+      state,
+      ...(iss ? { iss } : {}),
+    });
+
+    if (server.status.state === "error") {
+      return renderStatusPage({
+        title: "LinkOS — MCP authorization failed",
+        heading: "Authorization failed",
+        message: server.status.message,
+        success: false,
+        status: 400,
+      });
+    }
+
+    return renderStatusPage({
+      title: "LinkOS — Server authorized",
+      heading: "Server authorized",
+      message: `${server.name} is now connected. You can close this window and click Continue in your MCP client.`,
+      success: true,
+      status: 200,
+    });
+  } catch (err) {
+    return renderStatusPage({
+      title: "LinkOS — MCP authorization failed",
+      heading: "Authorization failed",
+      message: err instanceof Error ? err.message : "Failed to complete OAuth token exchange.",
+      success: false,
+      status: 400,
+    });
+  }
 });
 
 export { app as oauthCodeRoutes };

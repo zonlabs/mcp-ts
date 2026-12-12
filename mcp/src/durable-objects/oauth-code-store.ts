@@ -21,6 +21,11 @@ export interface OAuthSignInRecord {
   next: string;
 }
 
+export interface OAuthMcpPendingRecord {
+  userId: string;
+  serverId: string;
+}
+
 /** How long a sign-in (PKCE) session stays valid before it must complete. */
 export const OAUTH_SIGN_IN_TTL_SECONDS = 600;
 
@@ -73,6 +78,29 @@ export class OAuthCodeStore extends DurableObject<OAuthCodeStoreEnv> {
   async takeSignIn(sessionId: string): Promise<OAuthSignInRecord | null> {
     const key = `signin:${sessionId}`;
     const record = await this.ctx.storage.get<OAuthSignInRecord>(key);
+    if (!record) return null;
+    await this.ctx.storage.delete(key);
+    return record;
+  }
+
+  /**
+   * Bind a downstream MCP OAuth `state` parameter to its owning user and server
+   * so `/oauth/mcp-callback` can finish authorization without a bearer header.
+   */
+  async bindMcpOAuth(
+    state: string,
+    record: OAuthMcpPendingRecord,
+    ttlSeconds: number = OAUTH_SIGN_IN_TTL_SECONDS,
+  ): Promise<void> {
+    await this.ctx.storage.put<OAuthMcpPendingRecord>(`mcp_oauth:${state}`, record, {
+      expirationTtl: ttlSeconds,
+    } as DurableObjectPutOptions);
+  }
+
+  /** Single-use retrieval of a pending downstream MCP OAuth state binding. */
+  async takeMcpOAuth(state: string): Promise<OAuthMcpPendingRecord | null> {
+    const key = `mcp_oauth:${state}`;
+    const record = await this.ctx.storage.get<OAuthMcpPendingRecord>(key);
     if (!record) return null;
     await this.ctx.storage.delete(key);
     return record;
