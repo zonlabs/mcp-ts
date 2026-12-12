@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { deleteAllProjectFiles } from "@/lib/projects";
 
-export const FREE_TIER_STORAGE_LIMIT_BYTES = 500 * 1024 * 1024; // 500 MB
+const FREE_TIER_STORAGE_LIMIT_BYTES = 500 * 1024 * 1024; // 500 MB
 
 export async function GET() {
   const supabase = await createClient();
