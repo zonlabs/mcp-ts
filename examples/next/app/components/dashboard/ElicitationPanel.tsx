@@ -63,9 +63,20 @@ export default function ElicitationPanel({
   const [rawOverrides, setRawOverrides] = useState<
     Record<string, Record<string, string>>
   >({});
+  const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
   const roundKey = getRoundKey(inputRequired);
   const isDisabled = isSubmitting || Boolean(disabledReason);
+  const validationError = validationErrors[roundKey];
+
+  const clearValidationError = () => {
+    if (!(roundKey in validationErrors)) return;
+    setValidationErrors((prev) => {
+      const next = { ...prev };
+      delete next[roundKey];
+      return next;
+    });
+  };
 
   const getFieldValue = (reqKey: string, field: string, schema: JsonRecord): FieldValue => {
     const override = formOverrides[roundKey]?.[reqKey]?.[field];
@@ -73,6 +84,7 @@ export default function ElicitationPanel({
   };
 
   const setFieldValue = (reqKey: string, field: string, value: FieldValue) => {
+    clearValidationError();
     setFormOverrides((prev) => ({
       ...prev,
       [roundKey]: {
@@ -89,6 +101,7 @@ export default function ElicitationPanel({
     rawOverrides[roundKey]?.[reqKey] ?? "{}";
 
   const setRawValue = (reqKey: string, value: string) => {
+    clearValidationError();
     setRawOverrides((prev) => ({
       ...prev,
       [roundKey]: {
@@ -99,12 +112,17 @@ export default function ElicitationPanel({
   };
 
   const handleSubmit = (action: "accept" | "decline" | "cancel") => {
+    clearValidationError();
     const inputResponses: InputResponses = {};
+
     for (const [reqKey, req] of Object.entries(inputRequired.inputRequests ?? {})) {
       if (req.method === "elicitation/create") {
         const params = req.params as {
           mode?: string;
-          requestedSchema?: { properties?: Record<string, JsonRecord> };
+          requestedSchema?: {
+            properties?: Record<string, JsonRecord>;
+            required?: string[];
+          };
         };
         if (action !== "accept") {
           inputResponses[reqKey] = { action } satisfies ElicitResult;
@@ -112,24 +130,52 @@ export default function ElicitationPanel({
           inputResponses[reqKey] = { action: "accept" } satisfies ElicitResult;
         } else {
           const properties = params.requestedSchema?.properties ?? {};
+          const requiredSet = new Set(params.requestedSchema?.required ?? []);
           const content: Record<string, FieldValue> = {};
           for (const [field, schema] of Object.entries(properties)) {
+            const label = typeof schema.title === "string" ? schema.title : field;
             const val = getFieldValue(reqKey, field, schema);
-            if (val === undefined || val === "") continue;
+            const isEmpty =
+              val === undefined ||
+              val === "" ||
+              (Array.isArray(val) && val.length === 0);
+
+            if (requiredSet.has(field) && isEmpty) {
+              setValidationErrors((prev) => ({
+                ...prev,
+                [roundKey]: `"${label}" is required.`,
+              }));
+              return;
+            }
+            if (isEmpty) continue;
+
             if (schema.type === "number" || schema.type === "integer") {
               const num = Number(val);
-              if (!Number.isNaN(num)) content[field] = num;
+              if (!Number.isFinite(num) || (schema.type === "integer" && !Number.isInteger(num))) {
+                setValidationErrors((prev) => ({
+                  ...prev,
+                  [roundKey]: `"${label}" must be a valid ${schema.type}.`,
+                }));
+                return;
+              }
+              content[field] = num;
             } else {
               content[field] = val;
             }
           }
           inputResponses[reqKey] = { action: "accept", content } satisfies ElicitResult;
         }
+      } else if (action !== "accept") {
+        inputResponses[reqKey] = { action } as unknown as InputResponse;
       } else {
         try {
           inputResponses[reqKey] = JSON.parse(getRawValue(reqKey)) as InputResponse;
         } catch {
-          inputResponses[reqKey] = {} as InputResponse;
+          setValidationErrors((prev) => ({
+            ...prev,
+            [roundKey]: `Invalid JSON response for "${reqKey}".`,
+          }));
+          return;
         }
       }
     }
@@ -185,22 +231,30 @@ export default function ElicitationPanel({
                   <p className="text-xs font-medium text-foreground">{params.message}</p>
                 ) : null}
 
-                {params.mode === "url" && params.url ? (
+                {params.mode === "url" ? (
                   <div className="space-y-2">
-                    {isSafeHttpUrl(params.url) ? (
-                      <a
-                        href={params.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20"
-                      >
-                        <span>Open authorization / verification URL</span>
-                        <ExternalLink className="size-3.5" />
-                      </a>
-                    ) : null}
-                    <p className="break-all font-mono text-[10px] text-muted-foreground">
-                      {params.url}
-                    </p>
+                    {params.url && isSafeHttpUrl(params.url) ? (
+                      <>
+                        <a
+                          href={params.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20"
+                        >
+                          <span>Open authorization / verification URL</span>
+                          <ExternalLink className="size-3.5" />
+                        </a>
+                        <p className="break-all font-mono text-[10px] text-muted-foreground">
+                          {params.url}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-xs text-destructive">
+                        {params.url
+                          ? "Blocked unsafe non-HTTP(S) verification URL."
+                          : "No verification URL was provided by the server."}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -258,6 +312,24 @@ export default function ElicitationPanel({
                                   </option>
                                 ))}
                               </select>
+                            ) : schema.type === "array" ? (
+                              <Input
+                                type="text"
+                                placeholder="Comma-separated values"
+                                value={Array.isArray(val) ? val.join(", ") : String(val ?? "")}
+                                disabled={isDisabled}
+                                onChange={(e) =>
+                                  setFieldValue(
+                                    reqKey,
+                                    field,
+                                    e.target.value
+                                      .split(",")
+                                      .map((item) => item.trim())
+                                      .filter(Boolean),
+                                  )
+                                }
+                                className="h-8 text-xs"
+                              />
                             ) : (
                               <Input
                                 type={
@@ -311,8 +383,8 @@ export default function ElicitationPanel({
       {disabledReason ? (
         <p className="text-xs text-amber-500">{disabledReason}</p>
       ) : null}
-      {errorMessage ? (
-        <p className="text-xs text-destructive">{errorMessage}</p>
+      {validationError || errorMessage ? (
+        <p className="text-xs text-destructive">{validationError ?? errorMessage}</p>
       ) : null}
 
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">

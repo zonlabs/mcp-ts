@@ -1,7 +1,7 @@
 import { ToolLoopAgent, InferAgentUIMessage, stepCountIs } from "ai";
 import { McpManager } from "@mcp-ts/client";
 import { createCodeModeRuntime, mcpServers, createCodemodeAITools } from "@mcp-ts/codemode";
-import { getAgentModel } from "./model";
+import { getModelConfig } from "./model";
 
 // ----------------------------------------------------------------------
 // 1. Agent Instructions
@@ -69,7 +69,7 @@ export async function createMcpAgent(userId: string = process.env.NEXT_PUBLIC_MC
   const allTools = await createCodemodeAITools(runtime);
 
   return new ToolLoopAgent({
-    model: getAgentModel(),
+    model: getModelConfig(),
     instructions: INSTRUCTIONS,
     tools: allTools as any,
     stopWhen: stepCountIs(20),

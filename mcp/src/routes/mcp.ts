@@ -1,8 +1,7 @@
 import { Hono, type Context } from "hono";
 import { randomUUID } from "node:crypto";
-import { createMcpHandler } from "agents/mcp/server";
-import type { McpServer } from "@modelcontextprotocol/server";
-import { runWithRequestContext } from "../core/request-context";
+import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
+import { getRequestContext, runWithRequestContext } from "../core/request-context";
 import { authMiddleware } from "../middleware/auth";
 
 type McpRouteBindings = Record<string, unknown>;
@@ -22,9 +21,23 @@ type WorkerExecutionContext = {
 };
 
 export function createMcpRoutes(
-  createServer: (options?: { scopes?: string[] }) => McpServer | Promise<McpServer>
+  createServer: (options?: {
+    scopes?: string[];
+    era?: "modern" | "legacy";
+  }) => McpServer | Promise<McpServer>
 ): Hono<McpRouteEnv> {
   const app = new Hono<McpRouteEnv>();
+  const handler = createMcpHandler(
+    (ctx) =>
+      createServer({
+        scopes: getRequestContext().scopes,
+        era: ctx.era,
+      }),
+    {
+      responseMode: "auto",
+      logger: console,
+    }
+  );
 
   app.use(authMiddleware);
 
@@ -33,18 +46,6 @@ export function createMcpRoutes(
     const userId = c.get("userId");
     const scopes = c.get("scopes") ?? [];
     const mcpSessionId = c.req.header("mcp-session-id") ?? undefined;
-    const handler = createMcpHandler(() => createServer({ scopes }), {
-      route: "/mcp",
-      corsOptions: false,
-      authContext: {
-        props: {
-          userId,
-          scopes,
-          requestId,
-        },
-      },
-    });
-
     const executionCtx = c.executionCtx as WorkerExecutionContext;
 
     return runWithRequestContext(
@@ -56,7 +57,7 @@ export function createMcpRoutes(
         env: c.env,
         executionCtx,
       },
-      () => handler(c.req.raw, c.env, executionCtx as never)
+      () => handler.fetch(c.req.raw)
     );
   });
 

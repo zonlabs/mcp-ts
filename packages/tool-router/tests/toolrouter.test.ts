@@ -893,3 +893,34 @@ test("supports parsing tool ids with double colon (::) separator", async () => {
   assert.deepEqual(pinned.map((t) => t.toolName), ["get_issue"]);
 });
 
+test("mcpServer and ToolRouter forward call options when provided", async () => {
+  const { createToolRouter, mcpServer } = await import("../dist/index.js");
+  const calls: Array<unknown[]> = [];
+  const server = mcpServer("elicit", {
+    listTools: async () => ({ tools: [{ name: "confirm" }] }),
+    callTool: async (
+      name: string,
+      args: Record<string, unknown>,
+      options?: Record<string, unknown>
+    ) => {
+      calls.push(options !== undefined ? [name, args, options] : [name, args]);
+      return { ok: true };
+    },
+  });
+
+  const router = await createToolRouter({ servers: [server] });
+  await router.callTool({ toolId: "elicit::confirm", args: { id: 1 } });
+  await router.callTool({
+    toolId: "elicit::confirm",
+    args: { id: 2 },
+    options: { allowInputRequired: true, requestState: "st-1" },
+  });
+
+  assert.deepEqual(calls[0], ["confirm", { id: 1 }]);
+  assert.deepEqual(calls[1], [
+    "confirm",
+    { id: 2 },
+    { allowInputRequired: true, requestState: "st-1" },
+  ]);
+});
+

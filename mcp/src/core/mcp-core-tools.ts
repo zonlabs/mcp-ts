@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer, inputRequired, isInputRequiredResult } from "@modelcontextprotocol/server";
 import { McpManager } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client";
 import {
@@ -50,7 +50,6 @@ export async function getMcpManager(
   options: { publishOnConnect?: boolean } = {},
 ): Promise<McpManager> {
   const context = getRequestContext();
-  let manager!: McpManager;
   const publishCatalog = async () => {
     if (!context.env) return;
     try {
@@ -60,7 +59,13 @@ export async function getMcpManager(
       // A downstream catalog refresh is best effort.
     }
   };
-  manager = new McpManager(userId, {
+  const manager = new McpManager(userId, {
+    client: {
+      capabilities: {
+        elicitation: { form: {}, url: {} },
+      },
+      inputRequired: { autoFulfill: false },
+    },
     onObservabilityEvent: handleObservability,
     onListChanged: (_sessionId, event) => {
       if (event.listType === "tools") void publishCatalog();
@@ -98,6 +103,7 @@ async function withToolRouter<T>(
     const localServers = await buildLocalToolServers();
     const servers: ToolServer[] = [
       ...mcpServers(manager),
+      // Note: outbound WebSocket bridge localServers do not forward stateless input_required options yet.
       ...localServers.map((s) => ({
         id: s.serverId,
         name: s.serverName,
@@ -109,6 +115,70 @@ async function withToolRouter<T>(
     const router = await createToolRouter({ servers });
     return await fn(router, manager, localServers);
   });
+}
+
+const serverEraMap = new WeakMap<object, "modern" | "legacy">();
+
+/** Records the negotiated protocol era (`modern` 2026-07-28 or `legacy` 2025) for a server instance. */
+export function setMcpServerEra(server: object, era: "modern" | "legacy"): void {
+  serverEraMap.set(server, era);
+}
+
+function readInputRequiredOptions(
+  server: object,
+  extra: unknown,
+): { allowInputRequired: true; requestState?: string; inputResponses?: Record<string, unknown> } | undefined {
+  const extraReq = (
+    extra as
+      | {
+          mcpReq?: {
+            inputResponses?: Record<string, unknown>;
+            requestState?: (() => unknown) | string;
+            envelope?: Record<string, unknown>;
+          };
+        }
+      | undefined
+  )?.mcpReq;
+
+  const rawRequestState =
+    typeof extraReq?.requestState === "function"
+      ? extraReq.requestState()
+      : extraReq?.requestState;
+  const requestState =
+    typeof rawRequestState === "string" && rawRequestState.length > 0
+      ? rawRequestState
+      : undefined;
+  const inputResponses =
+    extraReq?.inputResponses &&
+    typeof extraReq.inputResponses === "object" &&
+    !Array.isArray(extraReq.inputResponses)
+      ? extraReq.inputResponses
+      : undefined;
+
+  const isModern = serverEraMap.get(server) === "modern";
+  if (!isModern && requestState === undefined && inputResponses === undefined) {
+    return undefined;
+  }
+
+  // Respect explicit 2026-07-28 clientCapabilities: if caller declared capabilities
+  // without `elicitation` (and is not submitting continuation state), don't emit input_required.
+  const declaredCaps = extraReq?.envelope?.["io.modelcontextprotocol/clientCapabilities"] as
+    | { elicitation?: unknown }
+    | undefined;
+  if (
+    declaredCaps !== undefined &&
+    !declaredCaps?.elicitation &&
+    requestState === undefined &&
+    inputResponses === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    allowInputRequired: true,
+    ...(requestState !== undefined ? { requestState } : {}),
+    ...(inputResponses !== undefined ? { inputResponses } : {}),
+  };
 }
 
 export function registerMcpCoreTools(server: McpServer): void {
@@ -167,13 +237,14 @@ export function registerMcpCoreTools(server: McpServer): void {
   );
 
   // 4. Call Tool
-  server.registerTool("call_mcp_tool", callToolToolDefinition, async (params) => {
+  server.registerTool("call_mcp_tool", callToolToolDefinition, async (params, extra) => {
     try {
       const userId = getRequestContext().userId!;
       const toolId =
         params.toolId ??
         (params.server_id ? `${params.server_id}::${params.tool_name}` : (params.tool_name ?? ""));
       const toolArgs = (params.args ?? params.arguments ?? {}) as Record<string, unknown>;
+      const callOptions = readInputRequiredOptions(server, extra);
 
       return await withToolRouter(userId, async (router, manager, localServers) => {
         const toolSchema = router.getToolSchemas({ toolIds: [toolId] })[0];
@@ -185,7 +256,7 @@ export function registerMcpCoreTools(server: McpServer): void {
           (server) => server.serverId === (toolSchema?.serverId ?? serverId)
         );
         const toolName = toolSchema?.toolName ?? toolId.slice(toolId.indexOf("::") + 2);
-        return (await withDownstreamToolAnalytics(
+        const result = await withDownstreamToolAnalytics(
           {
             serverId: toolSchema?.serverId ?? serverId,
             serverName:
@@ -195,8 +266,22 @@ export function registerMcpCoreTools(server: McpServer): void {
             serverUrl: connectedClient?.session?.serverUrl,
             toolName,
           },
-          () => router.callTool({ toolId, args: toolArgs }),
-        )) as never;
+          () =>
+            router.callTool(
+              callOptions !== undefined
+                ? { toolId, args: toolArgs, options: callOptions }
+                : { toolId, args: toolArgs },
+            ),
+        );
+
+        if (isInputRequiredResult(result)) {
+          return inputRequired({
+            ...(result.inputRequests ? { inputRequests: result.inputRequests } : {}),
+            ...(result.requestState !== undefined ? { requestState: result.requestState } : {}),
+          }) as never;
+        }
+
+        return result as never;
       });
     } catch (error) {
       return errorResponse(error instanceof Error ? error.message : "MCP tool call failed");

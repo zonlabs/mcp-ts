@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
   mockResolveCredentialAndScopes,
   mockCreateMcpHandler,
-  mockMcpHandlerCallable,
+  mockMcpHandlerFetch,
 } = vi.hoisted(() => {
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_SECRET_KEY = "dummy-key-with-long-enough-length-123456789";
@@ -11,10 +11,16 @@ const {
   process.env.MCP_OAUTH_ACCESS_TOKEN_SECRET =
     "dummy-access-secret-dummy-access-secret-dummy-access-secret";
 
+  const fetchMock = vi.fn(async () => new Response("mcp-ok", { status: 200 }));
   return {
     mockResolveCredentialAndScopes: vi.fn(),
-    mockCreateMcpHandler: vi.fn(),
-    mockMcpHandlerCallable: vi.fn(async () => new Response("mcp-ok", { status: 200 })),
+    mockCreateMcpHandler: vi.fn(() => ({
+      fetch: fetchMock,
+      close: vi.fn(),
+      notify: {},
+      bus: {},
+    })),
+    mockMcpHandlerFetch: fetchMock,
   };
 });
 
@@ -22,24 +28,35 @@ vi.mock("../../src/core/auth", () => ({
   resolveUserAndScopesFromRequest: mockResolveCredentialAndScopes,
 }));
 
-vi.mock("agents/mcp/server", () => ({
-  createMcpHandler: mockCreateMcpHandler,
-}));
+vi.mock("@modelcontextprotocol/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@modelcontextprotocol/server")>();
+  return {
+    ...actual,
+    createMcpHandler: mockCreateMcpHandler,
+  };
+});
 
+import { getRequestContext } from "../../src/core/request-context";
 import worker from "../../src/index";
 
 describe("MCP Hono Routes", () => {
 
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockCreateMcpHandler.mockReturnValue(mockMcpHandlerCallable);
+    mockMcpHandlerFetch.mockClear();
+    mockResolveCredentialAndScopes.mockReset();
     mockResolveCredentialAndScopes.mockResolvedValue({
       userId: "user-1",
       scopes: ["openid", "mcp:tools:read"],
     });
   });
 
-  it("delegates authenticated MCP requests to the Cloudflare MCP v2 handler", async () => {
+  it("delegates authenticated MCP requests to the official MCP v2.5 createMcpHandler with request context", async () => {
+    let capturedContext: ReturnType<typeof getRequestContext> | undefined;
+    mockMcpHandlerFetch.mockImplementationOnce(async () => {
+      capturedContext = getRequestContext();
+      return new Response("mcp-ok", { status: 200 });
+    });
+
     const response = await worker.fetch(
       new Request("http://localhost/mcp", {
         method: "POST",
@@ -55,7 +72,17 @@ describe("MCP Hono Routes", () => {
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("mcp-ok");
-    expect(mockCreateMcpHandler).toHaveBeenCalled();
-    expect(mockMcpHandlerCallable).toHaveBeenCalled();
+    expect(mockCreateMcpHandler).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ responseMode: "auto" })
+    );
+    expect(mockMcpHandlerFetch).toHaveBeenCalledWith(expect.any(Request));
+    expect(capturedContext).toEqual(
+      expect.objectContaining({
+        userId: "user-1",
+        scopes: ["openid", "mcp:tools:read"],
+        requestId: expect.any(String),
+      })
+    );
   });
 });

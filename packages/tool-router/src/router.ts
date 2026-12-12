@@ -259,7 +259,9 @@ export class ToolRouter {
       throw new Error(`Server "${tool.serverId}" is no longer registered.`);
     }
 
-    return server.callTool(tool.toolName, request.args ?? {});
+    return request.options !== undefined
+      ? server.callTool(tool.toolName, request.args ?? {}, request.options)
+      : server.callTool(tool.toolName, request.args ?? {});
   }
 
   async executeMetaTool(name: string, args: Record<string, unknown>): Promise<ToolRouterCallResult> {

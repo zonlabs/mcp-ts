@@ -33,6 +33,7 @@ interface ToolExecutorProps {
   ) => Promise<unknown>;
   isExecuting: boolean;
   toolResult: unknown;
+  elicitationError?: string;
 }
 
 export default function ToolExecutor({
@@ -41,6 +42,7 @@ export default function ToolExecutor({
   onExecute,
   isExecuting,
   toolResult: externalToolResult,
+  elicitationError,
 }: ToolExecutorProps) {
   const [toolArgs, setToolArgs] = useState("{}");
 
@@ -91,7 +93,7 @@ export default function ToolExecutor({
                   onChange={(e) => setToolArgs(e.target.value)}
                   placeholder='{"key": "value"}'
                   className="min-h-[110px] font-mono text-xs"
-                  disabled={isExecuting}
+                  disabled={isExecuting || Boolean(inputRequired)}
                 />
               </div>
 
@@ -99,6 +101,7 @@ export default function ToolExecutor({
                 <ElicitationPanel
                   inputRequired={inputRequired}
                   isSubmitting={isExecuting}
+                  errorMessage={elicitationError}
                   onSubmit={(inputResponses: InputResponses) => {
                     void onExecute(selectedTool.sessionId, selectedTool.toolName, toolArgs, {
                       allowInputRequired: true,

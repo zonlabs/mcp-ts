@@ -1,8 +1,8 @@
 import { ToolLoopAgent, InferAgentUIMessage, stepCountIs } from "ai";
-import { McpManager, isInputRequiredResult } from "@mcp-ts/client";
+import { McpManager } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client/shared";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
-import { getAgentModel } from "./model";
+import { getModelConfig, hasInputRequiredToolResult } from "./model";
 
 const { ToolRouter } = await import("@mcp-ts/client/shared");
 
@@ -111,10 +111,10 @@ export async function createMcpAgent(userId: string = process.env.NEXT_PUBLIC_MC
   const tools = await adapter.getTools();
 
   return new ToolLoopAgent({
-    model: getAgentModel(),
+    model: getModelConfig(),
     instructions: INSTRUCTIONS,
     tools: tools as any,
-    stopWhen: stepCountIs(20),
+    stopWhen: [stepCountIs(20), hasInputRequiredToolResult],
   });
 }
 

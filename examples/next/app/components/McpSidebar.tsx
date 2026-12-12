@@ -106,6 +106,7 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
 
   const handleSelectTool = (sessionId: string, toolName: string) => {
     setToolResult(null);
+    setElicitationError(undefined);
     setSelectedTool({ sessionId, toolName });
   };
 
@@ -130,6 +131,7 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
   };
 
   const [toolResult, setToolResult] = useState<unknown>(null);
+  const [elicitationError, setElicitationError] = useState<string | undefined>(undefined);
   const [isExecuting, setIsExecuting] = useState(false);
 
   const executeToolWrapper = async (
@@ -138,10 +140,25 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
     toolArgs: string,
     options?: InputRequiredCallOptions,
   ) => {
+    const isContinuation = Boolean(options?.inputResponses || options?.requestState);
     setIsExecuting(true);
-    setToolResult(null);
+    setElicitationError(undefined);
+    if (!isContinuation) {
+      setToolResult(null);
+    }
+
     const result = await handleExecuteTool(sessionId, toolName, toolArgs, options);
-    setToolResult(result);
+    if (
+      isContinuation &&
+      result &&
+      typeof result === "object" &&
+      "error" in result &&
+      typeof (result as { error?: unknown }).error === "string"
+    ) {
+      setElicitationError((result as { error: string }).error);
+    } else {
+      setToolResult(result);
+    }
     setIsExecuting(false);
     return result;
   };
@@ -212,10 +229,12 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
         onClose={() => {
           setSelectedTool(null);
           setToolResult(null);
+          setElicitationError(undefined);
         }}
         onExecute={executeToolWrapper}
         isExecuting={isExecuting}
         toolResult={toolResult}
+        elicitationError={elicitationError}
       />
     </aside>
   );

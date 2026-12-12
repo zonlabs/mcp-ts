@@ -111,6 +111,7 @@ export default function HomeChat({
     messageId: string,
     toolCallId: string,
     sessionId: string,
+    serverId: string,
     toolName: string,
     args: Record<string, unknown>,
     inputRequired: InputRequiredResult,
@@ -138,6 +139,7 @@ export default function HomeChat({
             _meta: {
               ...((nextResult as { _meta?: Record<string, unknown> })._meta ?? {}),
               sessionId,
+              ...(serverId ? { serverId } : {}),
               toolName,
             },
           }
@@ -439,14 +441,16 @@ export default function HomeChat({
 
                       const resolvedSessionId =
                         metaSessionId || matchedConnection?.sessionId || "";
+                      const resolvedServerId =
+                        metaServerId || matchedConnection?.serverId || targetServerId;
                       const proxyRawArgs = isProxyCall ? (input?.args ?? input?.arguments) : undefined;
-                      const resolvedArgs =
-                        isProxyCall &&
-                        proxyRawArgs &&
-                        typeof proxyRawArgs === "object" &&
-                        !Array.isArray(proxyRawArgs)
+                      const resolvedArgs = isProxyCall
+                        ? proxyRawArgs &&
+                          typeof proxyRawArgs === "object" &&
+                          !Array.isArray(proxyRawArgs)
                           ? (proxyRawArgs as Record<string, unknown>)
-                          : (input ?? {});
+                          : {}
+                        : (input ?? {});
 
                       const disabledReason =
                         !mcpClient || !resolvedSessionId
@@ -468,6 +472,7 @@ export default function HomeChat({
                                 m.id,
                                 toolPart.toolCallId,
                                 resolvedSessionId,
+                                resolvedServerId,
                                 resolvedElicitToolName,
                                 resolvedArgs,
                                 inputRequired,
