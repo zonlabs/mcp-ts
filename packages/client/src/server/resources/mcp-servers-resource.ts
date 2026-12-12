@@ -1,4 +1,4 @@
-import type { SessionStore, Session } from '../storage/types.js';
+import type { SessionStore, Session, GetOptions } from '../storage/types.js';
 import { sessions } from '../storage/index.js';
 import { McpClient, mergeMcpSdkClientOptions, type McpClientOptions, type McpSdkClientOptions } from '../mcp/client.js';
 import type { DpopProviderOption } from '../mcp/storage-oauth-provider.js';
@@ -178,17 +178,23 @@ export class McpServersResource {
    * Helper to resolve a storage session by serverId or sessionId.
    * Uses findOne for an O(1) secondary index lookup when available.
    */
-  private async findSession(userId: string, targetId: string): Promise<Session | null> {
+  private async findSession(
+    userId: string,
+    targetId: string,
+    options?: GetOptions,
+  ): Promise<Session | null> {
     // Fast-path 1: direct sessionId lookup
-    const direct = await this.storage.get(userId, targetId);
+    const direct = await this.storage.get(userId, targetId, options);
     if (direct) return direct;
 
     // Fast-path 2: indexed serverId lookup (O(1) on SQL/Supabase/Neon)
     if (this.storage.findOne) {
-      return (await this.storage.findOne(userId, { serverId: targetId })) ?? null;
+      return (await this.storage.findOne(userId, { serverId: targetId }, options)) ?? null;
     }
     const [byServerId] = await this.storage.list(userId, { serverId: targetId });
-    return byServerId ?? null;
+    if (!byServerId) return null;
+    if (!options?.includeCredentials) return byServerId;
+    return (await this.storage.get(userId, byServerId.sessionId, options)) ?? byServerId;
   }
 
   /**
@@ -389,7 +395,12 @@ export class McpServersResource {
     if (!params.serverId) {
       throw new Error('serverId is required');
     }
-    const session = await this.findSession(params.userId, params.serverId);
+    // Credentials are needed so deriveStatus() can see OAuth tokens; without
+    // them an authorized OAuth server is misreported as `auth_required`.
+    // toMcpServer() only exposes the redacted public projection.
+    const session = await this.findSession(params.userId, params.serverId, {
+      includeCredentials: true,
+    });
     if (!session) return null;
     return toMcpServer(session);
   }
@@ -562,7 +573,9 @@ export class McpServersResource {
 
     await mcpClient.finishAuth(params.code, params.state, params.iss);
 
-    const updated = await this.storage.get(params.userId, session.sessionId);
+    const updated = await this.storage.get(params.userId, session.sessionId, {
+      includeCredentials: true,
+    });
     return toMcpServer(updated ?? session);
   }
 

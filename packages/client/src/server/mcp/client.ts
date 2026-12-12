@@ -1,5 +1,5 @@
 import { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError as SDKUnauthorizedError, ProtocolError, SdkHttpError, ListToolsResult, CallToolRequest, CallToolResult, ListPromptsResult, GetPromptRequest, GetPromptResult, ListResourcesResult, ListResourceTemplatesResult, ReadResourceRequest, ReadResourceResult } from "@modelcontextprotocol/client";
-import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, StoredOAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, ClientOptions, ClientExtension, DiscoverResult, PriorDiscovery, ListChangedHandlers, McpSubscription, ProtocolEra, SdkLogger, RequestOptions, CacheableRequestOptions, InputRequiredResult } from "@modelcontextprotocol/client";
+import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, StoredOAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, ClientOptions, ClientExtension, DiscoverResult, PriorDiscovery, ListChangedHandlers, McpSubscription, ProtocolEra, SdkLogger, RequestOptions, CacheableRequestOptions, InputRequiredResult, EmptyResult } from "@modelcontextprotocol/client";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import type { Skill, SkillListing, SkillFile, SkillCacheScope, DirectoryResource, SkillsClientOptions } from "@modelcontextprotocol/client/ext/skills";
 import { nanoid } from 'nanoid';
@@ -1892,6 +1892,14 @@ export class McpClient {
    */
   isConnected(): boolean {
     return this.client.transport !== undefined;
+  }
+
+  /**
+   * Sends an MCP `ping` request to verify the remote server is reachable
+   * and the current session/auth is still valid.
+   */
+  async ping(options?: RequestOptions): Promise<EmptyResult> {
+    return await this.withRetry(() => this.client.ping(options));
   }
 
   /**

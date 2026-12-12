@@ -294,7 +294,7 @@ export class NeonStorageBackend implements SessionStore {
         try {
             const selection = options?.includeCredentials
                 ? '*'
-                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, server_options';
+                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, metadata';
 
             const rows = await this.sql.query(
                 `SELECT ${selection} FROM ${this.tableName} WHERE user_id = $1 AND session_id = $2`,
