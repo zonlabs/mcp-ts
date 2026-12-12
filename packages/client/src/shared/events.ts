@@ -1,6 +1,7 @@
 /**
  * Simple event emitter pattern for MCP connection events
  */
+import type { SdkLogger } from '@modelcontextprotocol/client';
 
 export type Disposable = {
   dispose(): void;
@@ -158,6 +159,69 @@ export interface McpObservabilityEvent {
   metadata?: Record<string, any>; // Kept for backward compatibility
   timestamp: number;
   id?: string;
+}
+
+function sanitizeLogArg(arg: unknown): unknown {
+  if (arg === null || typeof arg === 'string' || typeof arg === 'number' || typeof arg === 'boolean') {
+    return arg;
+  }
+  if (typeof arg === 'bigint') {
+    return arg.toString();
+  }
+  if (arg instanceof Error) {
+    return { name: arg.name, message: arg.message };
+  }
+  try {
+    return JSON.parse(JSON.stringify(arg));
+  } catch {
+    return String(arg);
+  }
+}
+
+function formatLogArgs(args: unknown[]): string {
+  return args
+    .map((arg) => {
+      if (typeof arg === 'string') return arg;
+      if (arg instanceof Error) return arg.message;
+      if (typeof arg === 'bigint') return arg.toString();
+      try {
+        return JSON.stringify(arg);
+      } catch {
+        return String(arg);
+      }
+    })
+    .join(' ');
+}
+
+/**
+ * Adapts an observability event sink (such as an `onObservabilityEvent` handler
+ * or SSE event writer) into an official MCP `SdkLogger` so internal MCP SDK
+ * diagnostics (`debug`, `warn`) flow into the same observability stream.
+ * Non-JSON values (circular objects, `BigInt`, `Error`) are sanitized for safe serialization.
+ */
+export function createObservabilityLogger(
+  emit: (event: McpObservabilityEvent) => void,
+  context?: { sessionId?: string; serverId?: string; type?: string },
+): Required<SdkLogger> {
+  const type = context?.type ?? 'mcp:sdk:log';
+  const logAt = (level: 'debug' | 'warn') => (...args: unknown[]): void => {
+    const message = formatLogArgs(args);
+    emit({
+      type,
+      level,
+      message,
+      displayMessage: message,
+      sessionId: context?.sessionId,
+      serverId: context?.serverId,
+      payload: { args: args.map(sanitizeLogArg) },
+      timestamp: Date.now(),
+    });
+  };
+
+  return {
+    debug: logAt('debug'),
+    warn: logAt('warn'),
+  };
 }
 
 /**

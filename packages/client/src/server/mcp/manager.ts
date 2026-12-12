@@ -81,8 +81,8 @@ export interface McpManagerOptions {
     /** Default MCP SDK v2.5 client options (e.g. `openTelemetry`, `logger`, `extensions`) applied to managed sessions. */
     client?: McpSdkClientOptions;
 
-    /** Optional logger for internal OAuth SDK diagnostics across managed sessions. */
-    sdkLogger?: SdkLogger;
+    /** Unified MCP SDK logger for managed `Client` and OAuth diagnostics. */
+    logger?: SdkLogger;
 
     /** Opt-in scope hook for refresh-token requests across managed sessions. */
     scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
@@ -119,7 +119,7 @@ export class McpManager implements BaseClientProvider {
     private toolSessionMap = new Map<string, string>();
     private userId: string;
     private options: Required<Pick<McpManagerOptions, 'timeout' | 'maxRetries' | 'retryDelay'>> &
-        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'sdkLogger' | 'scopeForRefresh' | 'dpop'>;
+        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'logger' | 'scopeForRefresh' | 'dpop'>;
 
     /**
      * @param userId - Unique identifier for the user (e.g. user ID or email).
@@ -422,7 +422,7 @@ export class McpManager implements BaseClientProvider {
                     discoverResult: session.serverOptions?.discoverResult ?? undefined,
                     priorDiscovery: session.serverOptions?.priorDiscovery ?? undefined,
                     skipOfflineAccessConsentPrompt: session.serverOptions?.skipOfflineAccessConsentPrompt,
-                    sdkLogger: this.options.sdkLogger,
+                    logger: this.options.logger,
                     scopeForRefresh: this.options.scopeForRefresh,
                     dpop: this.options.dpop,
                     clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
@@ -470,10 +470,13 @@ export class McpManager implements BaseClientProvider {
         }
 
         this.options.onSessionFailed?.(session.sessionId, lastError);
-        console.error(
+        const failureMsg =
             `[McpManager] Failed to connect to session ${session.sessionId} ` +
-            `after ${maxRetries + 1} attempts:`,
-            lastError,
-        );
+            `after ${maxRetries + 1} attempts:`;
+        if (this.options.logger) {
+            this.options.logger.warn?.(failureMsg, lastError);
+        } else {
+            console.error(failureMsg, lastError);
+        }
     }
 }

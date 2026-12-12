@@ -8,6 +8,7 @@ import {
 import { McpManager } from '../src/server/mcp/manager';
 import { StorageOAuthClientProvider } from '../src/server/mcp/storage-oauth-provider';
 import { SSEConnectionManager } from '../src/server/handlers/sse-handler';
+import { createNextMcpHandler } from '../src/server/handlers/nextjs-handler';
 import { SSEClient } from '../src/client/core/sse-client';
 import { McpServersResource } from '../src/server/resources/mcp-servers-resource';
 import { toSession, toSessionPatch, deriveAuth, deriveStatus } from '../src/server/resources/transformers';
@@ -20,8 +21,9 @@ import {
   AuthorizationServerMismatchError,
   InsufficientScopeError,
   IssuerMismatchError,
+  createObservabilityLogger,
 } from '../src/server/index';
-import type { ClientExtension, SdkLogger } from '../src/server/index';
+import type { ClientExtension, SdkLogger, McpObservabilityEvent } from '../src/server/index';
 import type { Skill, SkillFile } from '../src/shared/types';
 import { _setStorageInstanceForTesting, sessions } from '../src/server/storage';
 import { MemoryStorageBackend } from '../src/server/storage/memory-backend';
@@ -78,6 +80,8 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
     });
     expect('logger' in (stored ?? {})).toBe(false);
     expect('extensions' in (stored ?? {})).toBe(false);
+    // Runtime-only options serialize to undefined, not {}
+    expect(toStoredMcpSdkClientOptions({ logger, extensions: [customExt] })).toBeUndefined();
 
     const mcpClient = new McpClient({
       userId: 'user-1',
@@ -231,7 +235,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
         userId: 'user-1',
         clientDefaults: {
           dpop: dpopSession,
-          sdkLogger: logger,
+          logger,
           skipOfflineAccessConsentPrompt: false,
           client: {
             openTelemetry: true,
@@ -301,9 +305,9 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
     expect((restored as any).config.clientMetadataUrl).toBe('https://app.example.com/cimd.json');
     expect((restored as any).config.transport).toEqual({ type: 'sse', redirectPolicy: 'follow' });
     expect((restored as any).config.priorDiscovery).toEqual({ kind: 'legacy' });
-    // Runtime metadata (dpop, sdkLogger, extensions) from handler is preserved
+    // Runtime metadata (dpop, logger, extensions) from handler is preserved
     expect((restored as any).config.dpop).toBe(dpopSession);
-    expect((restored as any).config.sdkLogger).toBe(logger);
+    expect((restored as any).config.logger).toBe(logger);
     expect((restored as any).config.sessionStatus).toBe('pending');
 
     // Verify getSession resolves metadata and finishAuth preserves serverOptions
@@ -340,7 +344,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       const getSessEntry = seenConfigs.find((c) => c.op === 'connect');
       const finishAuthEntry = seenConfigs.find((c) => c.op === 'finishAuth');
       expect(getSessEntry?.config.dpop).toBe(dpopSession);
-      expect(getSessEntry?.config.sdkLogger).toBe(logger);
+      expect(getSessEntry?.config.logger).toBe(logger);
       expect(finishAuthEntry?.config.dpop).toBe(dpopSession);
       expect(finishAuthEntry?.config.transport).toEqual({ type: 'sse', redirectPolicy: 'follow' });
       expect(finishAuthEntry?.config.skipOfflineAccessConsentPrompt).toBe(true);
@@ -482,6 +486,46 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
     const tools = await mcpClient.fetchTools();
     expect(tools.map((t) => t.name)).toEqual(['tool_page_1', 'tool_page_2']);
     await mcpClient.getSdkClient().close();
+
+    // Verify listMaxPages: 1 actually caps and rejects a 2-page server
+    const [cappedClientTransport, cappedServerTransport] = InMemoryTransport.createLinkedPair();
+    cappedServerTransport.onmessage = async (msg: any) => {
+      if (msg.method === 'initialize') {
+        await cappedServerTransport.send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: '2025-11-25',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'paged-srv', version: '1.0.0' },
+          },
+        });
+      } else if (msg.method === 'tools/list') {
+        await cappedServerTransport.send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: [{ name: 'tool_page_1', inputSchema: { type: 'object' } }],
+            nextCursor: 'page-2',
+          },
+        });
+      }
+    };
+
+    const cappedClient = new McpClient({
+      userId: 'user-1',
+      sessionId: 'sess-capped-autopag',
+      serverId: 'srv-capped',
+      serverUrl: 'https://example.com/mcp',
+      callbackUrl: 'https://app.example.com/callback',
+      client: {
+        versionNegotiation: { mode: 'legacy' },
+        listMaxPages: 1,
+      },
+    });
+    await cappedClient.getSdkClient().connect(cappedClientTransport);
+    await expect(cappedClient.fetchTools()).rejects.toThrow(/listMaxPages|page/i);
+    await cappedClient.getSdkClient().close();
   });
 
   test('StorageOAuthClientProvider integrates with real SDK auth() for skipOfflineAccessConsentPrompt, scopeForRefresh, sdkLogger, dpop factory, and SEP-2352 issuer', async () => {
@@ -683,7 +727,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
     const logger: SdkLogger = { warn: () => {} };
     const resource = new McpServersResource({
       storage: sessions,
-      sdkLogger: logger,
+      logger,
       client: { openTelemetry: true },
     });
 
@@ -704,11 +748,198 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       expect(capturedConfig.transport).toEqual({ type: 'sse', redirectPolicy: 'follow' });
       expect(capturedConfig.clientMetadataUrl).toBe('https://app.example.com/cimd.json');
       expect(capturedConfig.skipOfflineAccessConsentPrompt).toBe(true);
-      expect(capturedConfig.sdkLogger).toBe(logger);
+      expect(capturedConfig.logger).toBe(logger);
       expect(capturedConfig.client?.openTelemetry).toBe(true);
     } finally {
       McpClient.prototype.finishAuth = originalFinishAuth;
     }
+  });
+
+  test('unified SdkLogger feeds SDK Client, OAuth provider, and bridges cleanly via createObservabilityLogger', async () => {
+    const events: McpObservabilityEvent[] = [];
+    const obsLogger = createObservabilityLogger((ev) => events.push(ev), {
+      sessionId: 'sess-unified-log',
+      serverId: 'srv-unified-log',
+    });
+
+    const mcpClient = new McpClient({
+      userId: 'user-1',
+      sessionId: 'sess-unified-log',
+      serverId: 'srv-unified-log',
+      serverUrl: 'https://example.com/mcp',
+      callbackUrl: 'https://app.example.com/callback',
+      logger: obsLogger,
+    });
+
+    await (mcpClient as any).ensureSession();
+    // Both SDK Client and StorageOAuthClientProvider receive the same unified SdkLogger
+    expect((mcpClient.oauthProvider as StorageOAuthClientProvider).sdkLogger).toBe(obsLogger);
+
+    // Passing logger only via `client: { logger }` also propagates to oauthProvider.sdkLogger
+    const viaClientOpt = new McpClient({
+      userId: 'user-1',
+      sessionId: 'sess-via-client-opt',
+      serverId: 'srv-via-client',
+      serverUrl: 'https://example.com/mcp',
+      callbackUrl: 'https://app.example.com/callback',
+      client: { logger: obsLogger },
+    });
+    await (viaClientOpt as any).ensureSession();
+    expect((viaClientOpt.oauthProvider as StorageOAuthClientProvider).sdkLogger).toBe(obsLogger);
+
+    // debug/warn calls via createObservabilityLogger emit JSON-safe McpObservabilityEvent items
+    const circular: Record<string, unknown> = { a: 1 };
+    circular.self = circular;
+    obsLogger.debug('sdk debug', { step: 1 }, BigInt(99));
+    obsLogger.warn('[mcp-sdk]', 'sample warning', new Error('boom'), circular);
+
+    expect(() => JSON.stringify(events)).not.toThrow();
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'mcp:sdk:log',
+        level: 'debug',
+        sessionId: 'sess-unified-log',
+        serverId: 'srv-unified-log',
+        message: 'sdk debug {"step":1} 99',
+      }),
+      expect.objectContaining({
+        type: 'mcp:sdk:log',
+        level: 'warn',
+        sessionId: 'sess-unified-log',
+        serverId: 'srv-unified-log',
+        message: '[mcp-sdk] sample warning boom [object Object]',
+      }),
+    ]);
+
+    // When both top-level `logger` and `client.logger` are provided, both Client and OAuth provider pick `client.logger`
+    const topLogger: SdkLogger = { warn: () => {} };
+    const overrideLogger: SdkLogger = { warn: () => {} };
+    const precedenceClient = new McpClient({
+      userId: 'user-1',
+      sessionId: 'sess-logger-prec',
+      serverId: 'srv-logger-prec',
+      serverUrl: 'https://example.com/mcp',
+      callbackUrl: 'https://app.example.com/callback',
+      logger: topLogger,
+      client: { logger: overrideLogger },
+    });
+    await (precedenceClient as any).ensureSession();
+    expect((precedenceClient.oauthProvider as StorageOAuthClientProvider).sdkLogger).toBe(overrideLogger);
+    expect((precedenceClient as any).getResolvedLogger()).toBe(overrideLogger);
+  });
+
+  test('McpClient respects serverOptions.client on full-metadata construction, clears stale legacy priorDiscovery on modern connect, and SSEConnectionManager.reconnect / NextMcpHandler preserve options', async () => {
+    // 1. Full-metadata constructor respects serverOptions.client
+    const fullMetaClient = new McpClient({
+      userId: 'user-1',
+      sessionId: 'sess-full-meta',
+      serverId: 'srv-full-meta',
+      serverName: 'Full Meta',
+      serverUrl: 'https://example.com/mcp',
+      callbackUrl: 'https://app.example.com/callback',
+      serverOptions: {
+        client: { listMaxPages: 4, openTelemetry: true },
+        priorDiscovery: { kind: 'legacy' },
+      },
+    });
+    expect((fullMetaClient.getSdkClient() as any)._listMaxPages).toBe(4);
+
+    // 2. Modern connect clears stale legacy priorDiscovery so future restores use modern discoverResult
+    const modernDiscover = { supportedVersions: ['2026-07-28'], capabilities: {} } as any;
+    (fullMetaClient as any).client = {
+      transport: undefined,
+      connect: async () => {},
+      getServerVersion: () => ({ name: 'modern-srv', version: '2.0.0' }),
+      getNegotiatedProtocolVersion: () => '2026-07-28',
+      getProtocolEra: () => 'modern',
+      getDiscoverResult: () => modernDiscover,
+      getServerCapabilities: () => ({}),
+    };
+    await fullMetaClient.connect();
+    const saved = await sessions.get('user-1', 'sess-full-meta');
+    expect(saved?.serverOptions?.discoverResult).toEqual(modernDiscover);
+    expect(saved?.serverOptions?.priorDiscovery).toBeUndefined();
+    expect(saved?.serverOptions?.client).toEqual({ listMaxPages: 4, openTelemetry: true });
+
+    // 3. SSEConnectionManager.reconnect preserves priorDiscovery, discoverResult, metadata, and allows redirectPolicy: 'follow' when allowCrossOriginRedirects is true
+    await sessions.create({
+      sessionId: 'sess-reconnect-keep',
+      userId: 'user-1',
+      serverId: 'srv-reconn',
+      serverName: 'Reconnect Server',
+      serverUrl: 'https://reconnect.example.com/mcp',
+      callbackUrl: 'https://app.example.com/callback',
+      createdAt: Date.now(),
+      status: 'active',
+      metadata: { tenant: 'acme' },
+      serverOptions: {
+        transport: { type: 'streamable-http', redirectPolicy: 'same-origin' },
+        priorDiscovery: { kind: 'legacy' },
+        client: { listMaxPages: 6 },
+      },
+    });
+
+    const topLogger: SdkLogger = { warn: () => {} };
+    const allowManager = new SSEConnectionManager(
+      { userId: 'user-1', allowCrossOriginRedirects: true, logger: topLogger },
+      () => {},
+    );
+
+    const originalConnect = McpClient.prototype.connect;
+    const originalDiscover = McpClient.prototype.discoverCapabilities;
+    let reconnectedConfig: any;
+    McpClient.prototype.connect = async function (this: McpClient) {
+      reconnectedConfig = (this as any).config;
+    };
+    McpClient.prototype.discoverCapabilities = async () => ({
+      tools: [],
+      prompts: [],
+      resources: [],
+      resourceTemplates: [],
+    });
+
+    try {
+      const resp = await allowManager.handleRequest({
+        id: 'req-reconn',
+        method: 'reconnect',
+        params: {
+          serverId: 'srv-reconn',
+          serverName: 'Reconnect Server',
+          serverUrl: 'https://reconnect.example.com/mcp',
+          callbackUrl: 'https://app.example.com/callback',
+          transport: { type: 'streamable-http', redirectPolicy: 'follow', injected: 'drop-me' } as any,
+        },
+      });
+      expect(resp.error).toBeUndefined();
+      expect(reconnectedConfig.hasSession).toBe(true);
+      expect(reconnectedConfig.sessionStatus).toBe('active');
+      expect(reconnectedConfig.priorDiscovery).toEqual({ kind: 'legacy' });
+      expect(reconnectedConfig.metadata).toEqual({ tenant: 'acme' });
+      expect(reconnectedConfig.logger).toBe(topLogger);
+      expect(reconnectedConfig.transport).toEqual({ type: 'streamable-http', redirectPolicy: 'follow' });
+      expect('injected' in reconnectedConfig.transport).toBe(false);
+    } finally {
+      McpClient.prototype.connect = originalConnect;
+      McpClient.prototype.discoverCapabilities = originalDiscover;
+      await allowManager.dispose();
+    }
+
+    // 4. createNextMcpHandler routes parse/RPC errors to custom SdkLogger and enforces allowCrossOriginRedirects
+    const nextWarnings: unknown[][] = [];
+    const { POST } = createNextMcpHandler({
+      logger: { warn: (...args) => nextWarnings.push(args) },
+      allowCrossOriginRedirects: false,
+    });
+    const badJsonRes = await POST(
+      new Request('https://app.example.com/api/mcp', {
+        method: 'POST',
+        headers: { 'x-mcp-user-id': 'user-1', 'content-type': 'application/json' },
+        body: '{invalid-json',
+      }),
+    );
+    expect(badJsonRes.status).toBe(500);
+    expect(nextWarnings.length).toBe(1);
+    expect(nextWarnings[0]?.[0]).toBe('[MCP Next Handler] Failed to handle RPC');
   });
 
   test('Skills over MCP (SEP-2640) runs real SkillsClient SHA-256 verification, rejects tampered bytes, and round-trips binary bytes across SSE RPC', async () => {

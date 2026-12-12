@@ -59,9 +59,8 @@ export function toStoredMcpSdkClientOptions(options?: McpSdkClientOptions): Stor
     openTelemetry: options.openTelemetry,
   };
 
-  return Object.fromEntries(
-    Object.entries(stored).filter(([, value]) => value !== undefined)
-  ) as StoredMcpSdkClientOptions;
+  const entries = Object.entries(stored).filter(([, value]) => value !== undefined);
+  return entries.length > 0 ? (Object.fromEntries(entries) as StoredMcpSdkClientOptions) : undefined;
 }
 
 function mergeClientExtensions(
@@ -145,8 +144,11 @@ export interface MCPOAuthClientOptions {
   logoUri?: string;
   policyUri?: string;
   clientMetadataUrl?: string;
-  /** Optional logger for internal OAuth SDK diagnostics (defaults to console). */
-  sdkLogger?: SdkLogger;
+  /**
+   * Unified MCP SDK logger forwarded to both the SDK `Client` and OAuth provider
+   * (`sdkLogger`). Defaults to SDK `console` output when omitted.
+   */
+  logger?: SdkLogger;
   /** Omit `prompt=consent` for `offline_access` (e.g., Microsoft Entra ID AADSTS90095). */
   skipOfflineAccessConsentPrompt?: boolean;
   /** Opt-in scope hook for refresh-token requests (e.g., Microsoft Entra ID AADSTS90009). */
@@ -268,7 +270,10 @@ export class McpClient {
    * @param options - Client configuration options
    */
   constructor(options: MCPOAuthClientOptions) {
-    this.config = { ...options };
+    this.config = {
+      ...options,
+      client: mergeMcpSdkClientOptions(options.serverOptions?.client, options.client),
+    };
     this._persistedStatus = options.sessionStatus;
     this._store = options.sessionStore ?? sessions;
     if (options.oauthProvider) {
@@ -312,8 +317,13 @@ export class McpClient {
     };
   }
 
+  private getResolvedLogger(): SdkLogger | undefined {
+    return this.config.client?.logger ?? this.config.logger;
+  }
+
   private createSdkClient(): Client {
     const options = normalizeMcpSdkClientOptions(this.config.client);
+    const resolvedLogger = this.getResolvedLogger();
 
     return new Client(
       {
@@ -322,6 +332,7 @@ export class McpClient {
       },
       {
         ...options,
+        ...(resolvedLogger ? { logger: resolvedLogger } : {}),
         listChanged: this.createListChangedHandlers(options.listChanged),
       },
     );
@@ -343,7 +354,12 @@ export class McpClient {
       this.config.transport?.redirectPolicy ?? this.config.serverOptions?.transport?.redirectPolicy;
     const skipOfflineAccessConsentPrompt =
       this.config.skipOfflineAccessConsentPrompt ?? this.config.serverOptions?.skipOfflineAccessConsentPrompt;
-    const priorDiscovery = this.config.priorDiscovery ?? this.config.serverOptions?.priorDiscovery ?? undefined;
+    const discoverResult = this._discoverResult ?? this.config.discoverResult ?? undefined;
+    const rawPriorDiscovery = this.config.priorDiscovery ?? this.config.serverOptions?.priorDiscovery ?? undefined;
+    // Never retain a stale legacy priorDiscovery after a successful modern discoverResult is captured.
+    const priorDiscovery = this._discoverResult
+      ? undefined
+      : rawPriorDiscovery;
     return {
       client: toStoredMcpSdkClientOptions(this.config.client),
       transport: {
@@ -352,7 +368,7 @@ export class McpClient {
         protocolVersion: this._negotiatedProtocolVersion ?? this.config.transport?.protocolVersion,
         ...(redirectPolicy !== undefined ? { redirectPolicy } : {}),
       },
-      discoverResult: this._discoverResult ?? this.config.discoverResult ?? undefined,
+      discoverResult,
       ...(priorDiscovery !== undefined ? { priorDiscovery } : {}),
       clientMetadataUrl: this.config.clientMetadataUrl ?? this.config.serverOptions?.clientMetadataUrl ?? undefined,
       ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
@@ -615,7 +631,7 @@ export class McpClient {
       logoUri: this.config.logoUri,
       policyUri: this.config.policyUri,
       clientMetadataUrl: this.config.clientMetadataUrl,
-      sdkLogger: this.config.sdkLogger,
+      sdkLogger: this.getResolvedLogger(),
       skipOfflineAccessConsentPrompt: this.config.skipOfflineAccessConsentPrompt,
       scopeForRefresh: this.config.scopeForRefresh,
       dpop: this.config.dpop,
@@ -1544,11 +1560,13 @@ export class McpClient {
     params?: { cursor?: string; skipInvalid?: boolean },
     options?: RequestOptions,
   ): Promise<SkillListing> {
-    const skillsClient = this.getSkillsClient(
-      params?.skipInvalid !== undefined ? { skipInvalid: params.skipInvalid } : undefined
-    );
+    const skillsClientOptions =
+      params?.skipInvalid !== undefined ? { skipInvalid: params.skipInvalid } : undefined;
     return await this.withRetry(() =>
-      skillsClient.list(params?.cursor !== undefined ? { cursor: params.cursor } : {}, options)
+      this.getSkillsClient(skillsClientOptions).list(
+        params?.cursor !== undefined ? { cursor: params.cursor } : {},
+        options,
+      )
     );
   }
 
@@ -1559,8 +1577,7 @@ export class McpClient {
     uri: string,
     options?: RequestOptions,
   ): Promise<{ skill: Skill; ttlMs?: number; cacheScope?: SkillCacheScope }> {
-    const skillsClient = this.getSkillsClient();
-    return await this.withRetry(() => skillsClient.get(uri, options));
+    return await this.withRetry(() => this.getSkillsClient().get(uri, options));
   }
 
   /**
@@ -1573,11 +1590,10 @@ export class McpClient {
     path?: string,
     options?: CacheableRequestOptions,
   ): Promise<SkillFile> {
-    const skillsClient = this.getSkillsClient();
     const skill = typeof skillOrUri === 'string'
-      ? (await this.withRetry(() => skillsClient.get(skillOrUri, options))).skill
+      ? (await this.withRetry(() => this.getSkillsClient().get(skillOrUri, options))).skill
       : skillOrUri;
-    return await this.withRetry(() => skillsClient.read(skill, path, options));
+    return await this.withRetry(() => this.getSkillsClient().read(skill, path, options));
   }
 
   /**
@@ -1587,8 +1603,7 @@ export class McpClient {
     uri: string,
     options?: RequestOptions,
   ): Promise<{ resources: DirectoryResource[]; ttlMs?: number; cacheScope?: SkillCacheScope }> {
-    const skillsClient = this.getSkillsClient();
-    return await this.withRetry(() => skillsClient.readDirectory(uri, options));
+    return await this.withRetry(() => this.getSkillsClient().readDirectory(uri, options));
   }
 
   /** Returns the current session. */

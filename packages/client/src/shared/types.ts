@@ -1,7 +1,7 @@
 /**
  * Type definitions for MCP operations
  */
-import { Tool, CallToolResult, Prompt, Resource, ResourceTemplateType as ResourceTemplate, GetPromptResult, ReadResourceResult } from "@modelcontextprotocol/client";
+import type { Tool, CallToolResult, Prompt, Resource, ResourceTemplateType as ResourceTemplate, GetPromptResult, ReadResourceResult } from "@modelcontextprotocol/client";
 import type { DiscoverResult, PriorDiscovery, ProtocolEra, Implementation } from "@modelcontextprotocol/client";
 import type {
   Skill,

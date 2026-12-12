@@ -76,7 +76,8 @@ export interface ClientMetadata {
   logoUri?: string;
   policyUri?: string;
   clientMetadataUrl?: string;
-  sdkLogger?: SdkLogger;
+  /** Unified MCP SDK logger for `Client` and OAuth diagnostics. */
+  logger?: SdkLogger;
   skipOfflineAccessConsentPrompt?: boolean;
   scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   dpop?: DpopProviderOption;
@@ -111,6 +112,12 @@ export interface SSEHandlerOptions {
    * @default false
    */
   allowCrossOriginRedirects?: boolean;
+
+  /**
+   * Default MCP SDK logger (`Client` + OAuth `sdkLogger`) applied when not overridden
+   * by `clientDefaults.logger` or `getClientMetadata().logger`.
+   */
+  logger?: SdkLogger;
 }
 
 // ---------------------------------------------------------------------------
@@ -443,12 +450,17 @@ export class SSEConnectionManager {
   private validateRpcTransportOptions(
     transport?: ConnectParams['transport'],
   ): ConnectParams['transport'] {
-    if (transport?.redirectPolicy === 'follow' && !this.options.allowCrossOriginRedirects) {
+    if (!transport) return undefined;
+    if (transport.redirectPolicy === 'follow' && !this.options.allowCrossOriginRedirects) {
       throw new Error(
         'Cross-origin redirects (transport.redirectPolicy: "follow") are disabled by server policy',
       );
     }
-    return transport;
+    const sanitized: NonNullable<ConnectParams['transport']> = {
+      ...(transport.type !== undefined ? { type: transport.type } : {}),
+      ...(transport.redirectPolicy !== undefined ? { redirectPolicy: transport.redirectPolicy } : {}),
+    };
+    return Object.keys(sanitized).length > 0 ? sanitized : undefined;
   }
 
   private async connect(params: ConnectParams): Promise<ConnectResult> {
@@ -538,6 +550,7 @@ export class SSEConnectionManager {
       : undefined;
 
     const client = new McpClient({
+      ...metadata,
       userId:       this.userId,
       sessionId,
       serverId,
@@ -546,9 +559,18 @@ export class SSEConnectionManager {
       callbackUrl:  params.callbackUrl,
       transport:    mergedTransport,
       headers,
-      clientInformation,
+      hasSession:   Boolean(existing),
+      sessionStatus: existing?.status,
+      serverOptions: existing?.serverOptions ?? undefined,
+      discoverResult: existing?.serverOptions?.discoverResult ?? undefined,
+      priorDiscovery: existing?.serverOptions?.priorDiscovery ?? undefined,
+      clientInformation:
+        clientInformation ??
+        existing?.clientInformation ??
+        (existing?.clientId ? { client_id: existing.clientId } : undefined),
+      cachedCredentials: existing ? { tokens: existing.tokens ?? undefined } : undefined,
       sessionStore: this.observedStore,
-      ...metadata,
+      metadata:     params.metadata ?? existing?.metadata,
       client: mergeMcpSdkClientOptions(existing?.serverOptions?.client, metadata.client),
       ...(existing?.serverOptions?.clientMetadataUrl ? { clientMetadataUrl: existing.serverOptions.clientMetadataUrl } : {}),
       ...(params.clientMetadataUrl ? { clientMetadataUrl: params.clientMetadataUrl } : {}),
@@ -814,11 +836,12 @@ export class SSEConnectionManager {
   // Internal Helpers
   // -----------------------------------------------------------------------
 
-  /** Resolves client metadata: `getClientMetadata()` → `clientDefaults` → `{}`. */
+  /** Resolves client metadata: `getClientMetadata()` → `clientDefaults` → `{ logger }`. */
   private async getResolvedClientMetadata(request?: unknown): Promise<ClientMetadata> {
-    let metadata: ClientMetadata = this.options.clientDefaults
-      ? { ...this.options.clientDefaults }
-      : {};
+    let metadata: ClientMetadata = {
+      ...(this.options.logger ? { logger: this.options.logger } : {}),
+      ...(this.options.clientDefaults ?? {}),
+    };
 
     if (this.options.getClientMetadata) {
       metadata = mergeClientMetadata(metadata, await this.options.getClientMetadata(request));

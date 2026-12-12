@@ -63,6 +63,14 @@ export interface ClientOptions {
    * Defaults to global `sessions` store.
    */
   storage?: SessionStore;
+  /** Default MCP SDK v2.5 client options (e.g., `openTelemetry`, `logger`, `extensions`). */
+  client?: McpServersResourceOptions['client'];
+  /** Unified MCP SDK logger for `Client` and OAuth diagnostics. */
+  logger?: McpServersResourceOptions['logger'];
+  /** Opt-in scope hook for refresh-token requests. */
+  scopeForRefresh?: McpServersResourceOptions['scopeForRefresh'];
+  /** Opt-in DPoP session or factory for sender-constrained tokens. */
+  dpop?: McpServersResourceOptions['dpop'];
 }
 
 /**
@@ -76,6 +84,10 @@ export class Client {
     this.storage = options.storage ?? sessions;
     this.mcpServers = new McpServersResource({
       storage: this.storage,
+      client: options.client,
+      logger: options.logger,
+      scopeForRefresh: options.scopeForRefresh,
+      dpop: options.dpop,
     });
   }
 }
@@ -116,7 +128,9 @@ export { createNextMcpHandler, type NextMcpHandlerOptions, type AuthenticatedUse
 export { sanitizeServerLabel } from '../shared/utils.js';
 export { encryptObject, decryptObject } from './storage/crypto.js';
 
-/** Re-export shared types */
+/** Re-export shared types & helpers */
+export { createObservabilityLogger } from '../shared/events.js';
+
 export type {
   McpConnectionEvent,
   McpConnectionState,

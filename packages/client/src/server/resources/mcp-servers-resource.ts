@@ -60,8 +60,8 @@ export interface McpServersResourceOptions {
   onDeleteSession?: (userId: string, sessionId: string) => Promise<void> | void;
   /** Default MCP SDK v2.5 client options (e.g., `openTelemetry`, `logger`, `extensions`). */
   client?: McpSdkClientOptions;
-  /** Optional logger for internal OAuth SDK diagnostics. */
-  sdkLogger?: SdkLogger;
+  /** Unified MCP SDK logger for `Client` and OAuth diagnostics. */
+  logger?: SdkLogger;
   /** Opt-in scope hook for refresh-token requests. */
   scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   /** Opt-in DPoP session or factory for sender-constrained tokens. */
@@ -76,7 +76,7 @@ export class McpServersResource {
   private readonly storage: SessionStore;
   private readonly onDeleteSession?: (userId: string, sessionId: string) => Promise<void> | void;
   private readonly clientOptions?: McpSdkClientOptions;
-  private readonly sdkLogger?: SdkLogger;
+  private readonly logger?: SdkLogger;
   private readonly scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   private readonly dpop?: DpopProviderOption;
   private readonly clientPool = new Map<string, McpClient>();
@@ -85,7 +85,7 @@ export class McpServersResource {
     this.storage = options.storage ?? sessions;
     this.onDeleteSession = options.onDeleteSession;
     this.clientOptions = options.client;
-    this.sdkLogger = options.sdkLogger;
+    this.logger = options.logger;
     this.scopeForRefresh = options.scopeForRefresh;
     this.dpop = options.dpop;
   }
@@ -113,7 +113,7 @@ export class McpServersResource {
       priorDiscovery: session.serverOptions?.priorDiscovery ?? undefined,
       clientMetadataUrl: session.serverOptions?.clientMetadataUrl,
       skipOfflineAccessConsentPrompt: session.serverOptions?.skipOfflineAccessConsentPrompt,
-      sdkLogger: this.sdkLogger,
+      logger: this.logger,
       scopeForRefresh: this.scopeForRefresh,
       dpop: this.dpop,
       sessionStatus: session.status,

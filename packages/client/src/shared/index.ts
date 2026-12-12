@@ -7,6 +7,7 @@
 export {
   Emitter,
   DisposableStore,
+  createObservabilityLogger,
   type Disposable,
   type Event,
   type McpConnectionState,

@@ -57,6 +57,7 @@ Each backend implements `init()` for health checks and runtime validation.
 - Sessions persist Cloudflare-style `serverOptions`: `client`, `transport` (including `redirectPolicy`), `discoverResult`, `priorDiscovery`, `clientMetadataUrl`, and `skipOfflineAccessConsentPrompt` in one JSON object.
 - Restored clients pass `connect({ prior })` when `priorDiscovery` or `discoverResult` is available.
 - `responseCacheStore`, `logger`, `extensions`, `listChanged`, `scopeForRefresh`, and `dpop` are runtime-only and are not serialized to storage.
+- A single `logger` (`SdkLogger` from `@modelcontextprotocol/client`) feeds SDK `Client`, OAuth `sdkLogger`, `McpManager`, `McpServersResource`, `SSEConnectionManager`, and `NextMcpHandler`; use `createObservabilityLogger()` to bridge SDK diagnostics into `onObservabilityEvent`.
 - Catalog listing (`fetchTools`, `fetchPrompts`, `fetchResources`, `fetchResourceTemplates`) delegates pagination to the SDK's built-in auto-pagination (respecting `listMaxPages`).
 - Skills over MCP (SEP-2640) is supported end-to-end via `McpClient`, `McpServersResource`, `SSEConnectionManager` RPC, and `SSEClient` (`listSkills`, `getSkill`, `readSkill`, `readSkillDirectory`).
 
