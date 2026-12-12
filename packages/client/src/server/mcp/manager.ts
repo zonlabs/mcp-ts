@@ -1,8 +1,9 @@
 import type { Tool, SdkLogger, StoredOAuthTokens } from '@modelcontextprotocol/client';
 import { McpClient, mergeMcpSdkClientOptions, type McpListChangedEvent, type McpSdkClientOptions } from './client.js';
 import type { DpopProviderOption } from './storage-oauth-provider.js';
+import { validateUrlPolicy, type UrlPolicy } from './url-policy.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
-import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo } from '../../shared/types.js';
+import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
 import { createToolPolicyGateway } from './tool-policy-gateway.js';
 
 // ---------------------------------------------------------------------------
@@ -89,6 +90,13 @@ export interface McpManagerOptions {
 
     /** Opt-in DPoP session or factory across managed sessions. */
     dpop?: DpopProviderOption;
+
+    /**
+     * Outbound URL / SSRF policy enforced on managed connections and redirect hops.
+     * Defaults to blocking private/internal/metadata hosts while allowing loopback.
+     * Pass a custom `UrlPolicy` or `false` to disable.
+     */
+    urlPolicy?: UrlPolicy | false;
 }
 
 /** @internal */
@@ -119,13 +127,16 @@ export class McpManager implements BaseClientProvider {
     private toolSessionMap = new Map<string, string>();
     private userId: string;
     private options: Required<Pick<McpManagerOptions, 'timeout' | 'maxRetries' | 'retryDelay'>> &
-        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'logger' | 'scopeForRefresh' | 'dpop'>;
+        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'logger' | 'scopeForRefresh' | 'dpop' | 'urlPolicy'>;
 
     /**
      * @param userId - Unique identifier for the user (e.g. user ID or email).
      * @param options - Optional tuning and lifecycle hooks.
      */
     constructor(userId: string, options: McpManagerOptions = {}) {
+        if (options.urlPolicy && typeof options.urlPolicy === 'object') {
+            validateUrlPolicy(options.urlPolicy);
+        }
         this.userId = userId;
         this.options = {
             timeout: DEFAULT_TIMEOUT_MS,
@@ -234,7 +245,11 @@ export class McpManager implements BaseClientProvider {
      * @param name - The tool name
      * @param args - Key-value map of tool arguments
      */
-    async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    async callTool(
+        name: string,
+        args: Record<string, unknown>,
+        options?: InputRequiredCallOptions,
+    ): Promise<unknown> {
         const clients = this.getClients();
 
         // 1. Fast O(1) path: check if session ownership is already known
@@ -243,7 +258,7 @@ export class McpManager implements BaseClientProvider {
             const cachedClient = clients.find((c) => c.session?.sessionId === cachedSessionId);
             if (cachedClient) {
                 try {
-                    return await cachedClient.callTool(name, args);
+                    return await cachedClient.callTool(name, args, options);
                 } catch {
                     // Stale cache mapping, fall through to full parallel discovery
                     this.toolSessionMap.delete(name);
@@ -272,7 +287,7 @@ export class McpManager implements BaseClientProvider {
 
         const owningClient = clientMatches.find((c): c is BaseClient => c !== null);
         if (owningClient) {
-            return await owningClient.callTool(name, args);
+            return await owningClient.callTool(name, args, options);
         }
 
         throw new Error(`Tool "${name}" was not found across any connected MCP servers for user "${this.userId}".`);
@@ -425,6 +440,7 @@ export class McpManager implements BaseClientProvider {
                     logger: this.options.logger,
                     scopeForRefresh: this.options.scopeForRefresh,
                     dpop: this.options.dpop,
+                    urlPolicy: this.options.urlPolicy,
                     clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
                     hasSession: true,
                     sessionStatus: session.status,
@@ -443,15 +459,21 @@ export class McpManager implements BaseClientProvider {
 
                 const timeoutMs = this.options.timeout;
                 let timeoutTimer: ReturnType<typeof setTimeout>;
+                let timedOut = false;
                 const timeoutPromise = new Promise<never>((_, reject) => {
-                    timeoutTimer = setTimeout(
-                        () => reject(new Error(`Connection timed out after ${timeoutMs}ms`)),
-                        timeoutMs,
-                    );
+                    timeoutTimer = setTimeout(() => {
+                        timedOut = true;
+                        reject(new Error(`Connection timed out after ${timeoutMs}ms`));
+                    }, timeoutMs);
                 });
 
                 try {
                     await Promise.race([client.connect(), timeoutPromise]);
+                } catch (err) {
+                    if (timedOut) {
+                        void client.disconnect({ terminateSession: false }).catch(() => {});
+                    }
+                    throw err;
                 } finally {
                     clearTimeout(timeoutTimer!);
                 }

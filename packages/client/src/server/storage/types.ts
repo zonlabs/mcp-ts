@@ -1,5 +1,6 @@
 
 import type { McpClient } from '../mcp/client.js';
+import type { AuthorizationRounds } from '../mcp/authorization-rounds.js';
 import type {
     OAuthTokens,
     OAuthClientInformationMixed,
@@ -16,6 +17,8 @@ export interface OAuthState {
     sessionId: string;
     serverId: string;
     createdAt: number;
+    /** Optional client_id bound to this authorization request to reject callbacks from replaced registrations. */
+    clientId?: string;
 }
 
 export type SessionStatus = 'pending' | 'active';
@@ -25,8 +28,12 @@ export type StoredMcpTransportType = 'sse' | 'streamable-http';
 
 export interface StoredMcpTransportOptions {
     type?: StoredMcpTransportType;
+    /** Persisted Streamable HTTP transport session ID (`mcp-session-id`) for cold-start session resume. */
+    sessionId?: string;
     protocolVersion?: string;
     redirectPolicy?: 'same-origin' | 'follow';
+    onInsufficientScope?: 'reauthorize' | 'throw';
+    maxStepUpRetries?: number;
 }
 
 export type StoredMcpSdkClientOptions = Pick<
@@ -49,6 +56,8 @@ export interface StoredMcpServerOptions {
     transport?: StoredMcpTransportOptions;
     discoverResult?: DiscoverResult;
     priorDiscovery?: PriorDiscovery;
+    /** Per-scope authorization / step-up round counter to prevent infinite OAuth loops. */
+    authorizationRounds?: AuthorizationRounds;
 }
 export interface ToolPolicy {
     mode: ToolPolicyMode;

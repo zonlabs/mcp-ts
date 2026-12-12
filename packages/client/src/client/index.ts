@@ -25,10 +25,20 @@ export type {
   DisposableStore,
 } from '../shared/events';
 
+export { isInputRequiredResult } from '../shared/types';
+
 export type {
   ToolInfo,
   McpRpcRequest,
   McpRpcResponse,
+  InputRequiredCallOptions,
+  InputRequiredResult,
+  InputRequests,
+  InputResponses,
+  InputRequest,
+  InputResponse,
+  ElicitRequest,
+  ElicitResult,
   Skill,
   SkillFile,
   ListSkillsRpcResult,

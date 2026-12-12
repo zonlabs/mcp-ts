@@ -6,10 +6,12 @@ import { UnauthorizedError } from '../src/shared/errors';
 
 test.describe('McpClient refresh-token reauthorization', () => {
   const originalInitialize = (McpClient.prototype as any).initialize;
+  const originalEnsureSession = (McpClient.prototype as any).ensureSession;
   const originalTryConnect = (McpClient.prototype as any).tryConnect;
 
   test.afterEach(() => {
     (McpClient.prototype as any).initialize = originalInitialize;
+    (McpClient.prototype as any).ensureSession = originalEnsureSession;
     (McpClient.prototype as any).tryConnect = originalTryConnect;
     _setStorageInstanceForTesting(null);
   });

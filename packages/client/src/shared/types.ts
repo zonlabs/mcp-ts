@@ -1,7 +1,22 @@
 /**
  * Type definitions for MCP operations
  */
-import type { Tool, CallToolResult, Prompt, Resource, ResourceTemplateType as ResourceTemplate, GetPromptResult, ReadResourceResult } from "@modelcontextprotocol/client";
+import type {
+  Tool,
+  CallToolResult,
+  Prompt,
+  Resource,
+  ResourceTemplateType as ResourceTemplate,
+  GetPromptResult,
+  ReadResourceResult,
+  InputRequiredResult,
+  InputRequests,
+  InputResponses,
+  InputRequest,
+  InputResponse,
+  ElicitRequest,
+  ElicitResult,
+} from "@modelcontextprotocol/client";
 import type { DiscoverResult, PriorDiscovery, ProtocolEra, Implementation } from "@modelcontextprotocol/client";
 import type {
   Skill,
@@ -18,6 +33,92 @@ import type {
 // ---------------------------------------------------------------------------
 
 /**
+ * Stateless multi-round-trip options for MCP 2026-07-28 `input_required` flows
+ * (elicitation, sampling, or roots carried in-band across independent HTTP/serverless requests).
+ */
+export interface InputRequiredCallOptions {
+  /**
+   * When `true`, an `input_required` server response is returned directly as an
+   * {@link InputRequiredResult} (with `inputRequests` and/or `requestState`) instead
+   * of requiring an in-memory auto-fulfillment handler.
+   */
+  allowInputRequired?: boolean;
+  /**
+   * Bare input responses (e.g. `ElicitResult`) keyed by the server-assigned identifiers
+   * from a prior `InputRequiredResult.inputRequests`.
+   */
+  inputResponses?: InputResponses;
+  /**
+   * Opaque server state token returned by a prior `InputRequiredResult.requestState`,
+   * echoed back verbatim on the follow-up request.
+   */
+  requestState?: string;
+}
+
+export type {
+  InputRequiredResult,
+  InputRequests,
+  InputResponses,
+  InputRequest,
+  InputResponse,
+  ElicitRequest,
+  ElicitResult,
+};
+
+/**
+ * Browser-safe type guard that returns `true` when an MCP `tools/call`, `prompts/get`,
+ * or `resources/read` result is a 2026-07-28 {@link InputRequiredResult}.
+ */
+export function isInputRequiredResult(value: unknown): value is InputRequiredResult {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as { resultType?: unknown }).resultType === 'input_required'
+  );
+}
+
+/**
+ * Validates untrusted stateless `input_required` call options at runtime.
+ * Returns `undefined` when none of the fields are provided, or a sanitized
+ * {@link InputRequiredCallOptions} object. Throws a descriptive `Error` on malformed inputs.
+ */
+export function validateInputRequiredOptions(
+  raw: unknown,
+): InputRequiredCallOptions | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid input_required options: expected plain object');
+  }
+  const obj = raw as Record<string, unknown>;
+  const hasAllow = obj.allowInputRequired !== undefined;
+  const hasResponses = obj.inputResponses !== undefined;
+  const hasState = obj.requestState !== undefined;
+  if (!hasAllow && !hasResponses && !hasState) return undefined;
+
+  if (hasAllow && typeof obj.allowInputRequired !== 'boolean') {
+    throw new Error('Invalid allowInputRequired: expected boolean');
+  }
+  if (hasState && typeof obj.requestState !== 'string') {
+    throw new Error('Invalid requestState: expected string');
+  }
+  if (
+    hasResponses &&
+    (obj.inputResponses === null ||
+      typeof obj.inputResponses !== 'object' ||
+      Array.isArray(obj.inputResponses))
+  ) {
+    throw new Error('Invalid inputResponses: expected plain object');
+  }
+
+  return {
+    ...(hasAllow ? { allowInputRequired: obj.allowInputRequired as boolean } : {}),
+    ...(hasResponses ? { inputResponses: obj.inputResponses as InputResponses } : {}),
+    ...(hasState ? { requestState: obj.requestState as string } : {}),
+  };
+}
+
+/**
  * A client that can list and execute MCP tools.
  *
  * This is the structural interface that `ToolRouter`, adapters, and other
@@ -27,7 +128,7 @@ import type {
 export interface BaseClient {
   isConnected(): boolean;
   listTools(options?: { filtered?: boolean }): Promise<{ tools: Tool[] }>;
-  callTool(name: string, args: Record<string, unknown>): Promise<any>;
+  callTool(name: string, args: Record<string, unknown>, options?: InputRequiredCallOptions): Promise<any>;
   readonly session?: SessionInfo;
 }
 
@@ -258,19 +359,19 @@ export interface SessionParams {
   sessionId: string;
 }
 
-export interface CallToolParams {
+export interface CallToolParams extends InputRequiredCallOptions {
   sessionId: string;
   toolName: string;
   toolArgs: Record<string, unknown>;
 }
 
-export interface GetPromptParams {
+export interface GetPromptParams extends InputRequiredCallOptions {
   sessionId: string;
   name: string;
   args?: Record<string, string>;
 }
 
-export interface ReadResourceParams {
+export interface ReadResourceParams extends InputRequiredCallOptions {
   sessionId: string;
   uri: string;
 }
@@ -774,7 +875,7 @@ export interface McpServersListToolsResponse {
   tools: Tool[];
 }
 
-export interface McpServersCallToolParameters {
+export interface McpServersCallToolParameters extends InputRequiredCallOptions {
   /** User or tenant identifier. */
   userId: string;
   /** Server identifier. */
@@ -796,7 +897,7 @@ export interface McpServersListPromptsResponse {
   prompts: Prompt[];
 }
 
-export interface McpServersGetPromptParameters {
+export interface McpServersGetPromptParameters extends InputRequiredCallOptions {
   /** User or tenant identifier. */
   userId: string;
   /** Server identifier. */
@@ -818,7 +919,7 @@ export interface McpServersListResourcesResponse {
   resources: Resource[];
 }
 
-export interface McpServersReadResourceParameters {
+export interface McpServersReadResourceParameters extends InputRequiredCallOptions {
   /** User or tenant identifier. */
   userId: string;
   /** Server identifier. */
