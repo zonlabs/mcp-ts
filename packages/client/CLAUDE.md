@@ -51,13 +51,14 @@ Each backend implements `init()` for health checks and runtime validation.
 - **Dynamic Imports**: Used to load adapters and storage implementations only when requested.
 
 
-### MCP SDK v2 Protocol Support
-- `McpSdkClientOptions` is exported from `@mcp-ts/client` as the supported allowlist of official SDK client options.
+### MCP SDK v2.5 Protocol Support
+- `McpSdkClientOptions` is exported from `@mcp-ts/client` as the supported allowlist of official SDK client options (including `openTelemetry`, `logger`, and `extensions`).
 - `normalizeMcpSdkClientOptions()` defaults `versionNegotiation` to `{ mode: 'auto' }` and does not inject SDK capabilities.
-- Sessions persist Cloudflare-style `serverOptions`: `client`, `transport`, and `discoverResult` in one JSON object.
-- Restored clients pass `connect({ prior })` when protocol metadata is available.
-- `responseCacheStore` is runtime-only. Persist `cachePartition` and `defaultCacheTtlMs`, and let callers provide the live store object again.
-- Automatic SSE fallback is disabled. Explicit `transport: { type: 'sse' }` is required for SSE.
+- Sessions persist Cloudflare-style `serverOptions`: `client`, `transport` (including `redirectPolicy`), `discoverResult`, `priorDiscovery`, `clientMetadataUrl`, and `skipOfflineAccessConsentPrompt` in one JSON object.
+- Restored clients pass `connect({ prior })` when `priorDiscovery` or `discoverResult` is available.
+- `responseCacheStore`, `logger`, `extensions`, `listChanged`, `scopeForRefresh`, and `dpop` are runtime-only and are not serialized to storage.
+- Catalog listing (`fetchTools`, `fetchPrompts`, `fetchResources`, `fetchResourceTemplates`) delegates pagination to the SDK's built-in auto-pagination (respecting `listMaxPages`).
+- Skills over MCP (SEP-2640) is supported end-to-end via `McpClient`, `McpServersResource`, `SSEConnectionManager` RPC, and `SSEClient` (`listSkills`, `getSkill`, `readSkill`, `readSkillDirectory`).
 
 ### Storage Backend Initialization
 - All backends implement `init()` for health checks.

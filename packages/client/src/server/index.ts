@@ -40,7 +40,11 @@ export {
   createToolPolicyGateway,
   ToolPolicyGateway,
 } from './mcp/tool-policy-gateway.js';
-export { StorageOAuthClientProvider } from './mcp/storage-oauth-provider.js';
+export {
+  StorageOAuthClientProvider,
+  type StorageOAuthClientProviderOptions,
+  type DpopProviderOption,
+} from './mcp/storage-oauth-provider.js';
 import type { SessionStore } from './storage/types.js';
 import { sessions } from './storage/index.js';
 import {
@@ -144,7 +148,21 @@ export type {
   SessionMutationType,
 } from './storage/types.js';
 
-/** Re-export MCP SDK types for convenience */
+/** Re-export MCP SDK types & helpers for convenience */
+export {
+  DpopSession,
+  generateDpopKeyPair,
+  AuthorizationServerMismatchError,
+  InsufficientScopeError,
+  IssuerMismatchError,
+} from '@modelcontextprotocol/client';
+
+export {
+  SkillsClient,
+  SkillVerificationError,
+  SKILLS_EXTENSION_ID,
+} from '@modelcontextprotocol/client/ext/skills';
+
 export type {
   OAuthClientMetadata,
   OAuthClientInformation,
@@ -157,8 +175,24 @@ export type {
   StoredOAuthTokens,
   OAuthTokens,
   DiscoverResult,
+  PriorDiscovery,
   ProtocolEra,
+  SdkLogger,
+  ClientExtension,
+  ClientExtensionContext,
+  DpopKeyPair,
+  DpopAlg,
 } from '@modelcontextprotocol/client';
+
+export type {
+  Skill,
+  SkillListing,
+  SkillFile,
+  SkillCacheScope,
+  DirectoryResource,
+  InvalidSkillEntry,
+  SkillsClientOptions,
+} from '@modelcontextprotocol/client/ext/skills';
 
 export type {
   ListToolsResult,

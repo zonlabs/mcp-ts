@@ -1,7 +1,9 @@
 import { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError as SDKUnauthorizedError, ProtocolError, ListToolsResult, CallToolRequest, CallToolResult, ListPromptsResult, GetPromptRequest, GetPromptResult, ListResourcesResult, ListResourceTemplatesResult, ReadResourceRequest, ReadResourceResult } from "@modelcontextprotocol/client";
-import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, ClientOptions, DiscoverResult, ListChangedHandlers, McpSubscription, ProtocolEra } from "@modelcontextprotocol/client";
+import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, StoredOAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, ClientOptions, ClientExtension, DiscoverResult, PriorDiscovery, ListChangedHandlers, McpSubscription, ProtocolEra, SdkLogger, RequestOptions, CacheableRequestOptions } from "@modelcontextprotocol/client";
+import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
+import type { Skill, SkillListing, SkillFile, SkillCacheScope, DirectoryResource, SkillsClientOptions } from "@modelcontextprotocol/client/ext/skills";
 import { nanoid } from 'nanoid';
-import { StorageOAuthClientProvider, type AgentsOAuthProvider } from './storage-oauth-provider.js';
+import { StorageOAuthClientProvider, type AgentsOAuthProvider, type DpopProviderOption } from './storage-oauth-provider.js';
 import { isTransportNotImplemented } from './errors.js';
 import { Emitter, type McpConnectionEvent, type McpObservabilityEvent, type McpConnectionState } from '../../shared/events.js';
 import { UnauthorizedError } from '../../shared/errors.js';
@@ -29,6 +31,9 @@ export type McpSdkClientOptions = Pick<
   | 'responseCacheStore'
   | 'cachePartition'
   | 'defaultCacheTtlMs'
+  | 'openTelemetry'
+  | 'logger'
+  | 'extensions'
 >;
 
 export function normalizeMcpSdkClientOptions(options?: McpSdkClientOptions): McpSdkClientOptions {
@@ -51,6 +56,7 @@ export function toStoredMcpSdkClientOptions(options?: McpSdkClientOptions): Stor
     listMaxPages: options.listMaxPages,
     cachePartition: options.cachePartition,
     defaultCacheTtlMs: options.defaultCacheTtlMs,
+    openTelemetry: options.openTelemetry,
   };
 
   return Object.fromEntries(
@@ -58,16 +64,42 @@ export function toStoredMcpSdkClientOptions(options?: McpSdkClientOptions): Stor
   ) as StoredMcpSdkClientOptions;
 }
 
-function mergeMcpSdkClientOptions(
-  persisted?: StoredMcpSdkClientOptions | null,
+function mergeClientExtensions(
+  persisted?: readonly ClientExtension[],
+  override?: readonly ClientExtension[],
+): readonly ClientExtension[] | undefined {
+  if (!persisted?.length && !override?.length) return undefined;
+  const byId = new Map<string, ClientExtension>();
+  for (const ext of persisted ?? []) {
+    byId.set(ext.id, ext);
+  }
+  for (const ext of override ?? []) {
+    byId.set(ext.id, ext);
+  }
+  return Array.from(byId.values());
+}
+
+export function mergeMcpSdkClientOptions(
+  persisted?: McpSdkClientOptions | StoredMcpSdkClientOptions | null,
   override?: McpSdkClientOptions,
 ): McpSdkClientOptions | undefined {
   if (!persisted && !override) return undefined;
 
-  const extensions = {
+  const persistedExtensions = 'extensions' in (persisted ?? {})
+    ? (persisted as McpSdkClientOptions).extensions
+    : undefined;
+  const mergedExtensions = mergeClientExtensions(persistedExtensions, override?.extensions);
+  const installedIds = new Set((mergedExtensions ?? []).map((ext) => ext.id));
+
+  const rawCapabilityExtensions = {
     ...persisted?.capabilities?.extensions,
     ...override?.capabilities?.extensions,
   };
+  // SDK v2.5 throws if an installed ClientExtension id also appears in capabilities.extensions.
+  const filteredCapabilityExtensions = Object.fromEntries(
+    Object.entries(rawCapabilityExtensions).filter(([id]) => !installedIds.has(id))
+  );
+
   const capabilities = persisted?.capabilities || override?.capabilities
     ? {
       ...persisted?.capabilities,
@@ -75,13 +107,18 @@ function mergeMcpSdkClientOptions(
     }
     : undefined;
 
-  if (capabilities && Object.keys(extensions).length > 0) {
-    capabilities.extensions = extensions;
+  if (capabilities) {
+    if (Object.keys(filteredCapabilityExtensions).length > 0) {
+      capabilities.extensions = filteredCapabilityExtensions;
+    } else if ('extensions' in capabilities) {
+      delete capabilities.extensions;
+    }
   }
 
   return {
     ...persisted,
     ...override,
+    ...(mergedExtensions ? { extensions: mergedExtensions } : {}),
     versionNegotiation: persisted?.versionNegotiation || override?.versionNegotiation
       ? {
         ...persisted?.versionNegotiation,
@@ -108,6 +145,14 @@ export interface MCPOAuthClientOptions {
   logoUri?: string;
   policyUri?: string;
   clientMetadataUrl?: string;
+  /** Optional logger for internal OAuth SDK diagnostics (defaults to console). */
+  sdkLogger?: SdkLogger;
+  /** Omit `prompt=consent` for `offline_access` (e.g., Microsoft Entra ID AADSTS90095). */
+  skipOfflineAccessConsentPrompt?: boolean;
+  /** Opt-in scope hook for refresh-token requests (e.g., Microsoft Entra ID AADSTS90009). */
+  scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+  /** Opt-in DPoP (RFC 9449 / SEP-1932) session or factory for sender-constrained tokens. */
+  dpop?: DpopProviderOption;
   clientInformation?: StoredOAuthClientInformation | OAuthClientInformationMixed;
   /**
    * Credentials already loaded by the caller (e.g. via get({includeCredentials: true})).
@@ -122,6 +167,11 @@ export interface MCPOAuthClientOptions {
    * Saves one round-trip per reconnection.
    */
   hasSession?: boolean;
+  /**
+   * Known persisted session status when `hasSession` is true.
+   * Ensures `saveSession('active')` does not skip promoting a `pending` session to `active`.
+   */
+  sessionStatus?: SessionStatus;
   /**
    * Custom session store override. When provided, all storage operations
    * (get/create/update/delete) use this store instead of the default global.
@@ -138,6 +188,12 @@ export interface MCPOAuthClientOptions {
   serverOptions?: StoredMcpServerOptions | null;
   /** Persisted server/discover result used for v2 restore optimization. */
   discoverResult?: DiscoverResult | null;
+  /**
+   * Optional cached era verdict (`modern` or `legacy`) forwarded to `Client.connect({ prior })`.
+   * Note: per the MCP SDK contract, hosts are responsible for expiring persisted `{ kind: 'legacy' }`
+   * verdicts because a stale legacy verdict will not re-probe if the server later upgrades to 2026-07-28.
+   */
+  priorDiscovery?: PriorDiscovery | null;
   /**
    * Arbitrary caller-supplied key-value pairs stored alongside the session.
    * The library stores this opaquely and never reads or interprets it.
@@ -182,6 +238,7 @@ export class McpClient {
   private _protocolEra: ProtocolEra | undefined;
   private _discoverResult: DiscoverResult | undefined;
   private _restoredListSubscription: McpSubscription | undefined;
+  private _persistedStatus: SessionStatus | undefined;
   private _store!: SessionStore;
 
   /** Event emitters for connection lifecycle */
@@ -212,6 +269,7 @@ export class McpClient {
    */
   constructor(options: MCPOAuthClientOptions) {
     this.config = { ...options };
+    this._persistedStatus = options.sessionStatus;
     this._store = options.sessionStore ?? sessions;
     if (options.oauthProvider) {
       this.oauthProvider = options.oauthProvider;
@@ -281,21 +339,38 @@ export class McpClient {
   }
 
   private getStoredServerOptions(): StoredMcpServerOptions {
+    const redirectPolicy =
+      this.config.transport?.redirectPolicy ?? this.config.serverOptions?.transport?.redirectPolicy;
+    const skipOfflineAccessConsentPrompt =
+      this.config.skipOfflineAccessConsentPrompt ?? this.config.serverOptions?.skipOfflineAccessConsentPrompt;
+    const priorDiscovery = this.config.priorDiscovery ?? this.config.serverOptions?.priorDiscovery ?? undefined;
     return {
       client: toStoredMcpSdkClientOptions(this.config.client),
       transport: {
         ...(this.config.transport ?? {}),
         type: this.getConfiguredTransportType(),
         protocolVersion: this._negotiatedProtocolVersion ?? this.config.transport?.protocolVersion,
+        ...(redirectPolicy !== undefined ? { redirectPolicy } : {}),
       },
       discoverResult: this._discoverResult ?? this.config.discoverResult ?? undefined,
+      ...(priorDiscovery !== undefined ? { priorDiscovery } : {}),
       clientMetadataUrl: this.config.clientMetadataUrl ?? this.config.serverOptions?.clientMetadataUrl ?? undefined,
+      ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
     };
   }
-  private getConnectOptions(): { prior: { kind: 'modern'; discover: DiscoverResult } } | undefined {
-    const discoverResult = this.config.discoverResult ?? this.config.serverOptions?.discoverResult;
-    if (discoverResult) {
-      return { prior: { kind: 'modern', discover: discoverResult } };
+  private getConnectOptions(): { prior: PriorDiscovery } | undefined {
+    // Explicit caller-supplied options take precedence over persisted serverOptions.
+    if (this.config.priorDiscovery) {
+      return { prior: this.config.priorDiscovery };
+    }
+    if (this.config.discoverResult) {
+      return { prior: { kind: 'modern', discover: this.config.discoverResult } };
+    }
+    if (this.config.serverOptions?.priorDiscovery) {
+      return { prior: this.config.serverOptions.priorDiscovery };
+    }
+    if (this.config.serverOptions?.discoverResult) {
+      return { prior: { kind: 'modern', discover: this.config.serverOptions.discoverResult } };
     }
     return undefined;
   }
@@ -442,9 +517,12 @@ export class McpClient {
     const baseUrl = new URL(this.config.serverUrl);
     const hasAuthorizationHeader = Object.keys(this.config.headers || {})
       .some((key) => key.toLowerCase() === 'authorization');
+    const redirectPolicy =
+      this.config.transport?.redirectPolicy ?? this.config.serverOptions?.transport?.redirectPolicy;
     const transportOptions: Record<string, any> = {
       ...(!hasAuthorizationHeader && { authProvider: this.oauthProvider }),
       ...(this.config.headers && { requestInit: { headers: this.config.headers } }),
+      ...(redirectPolicy !== undefined && { redirectPolicy }),
       /**
        * Custom fetch implementation to handle connection timeouts.
        * Observation: SDK 1.24.0+ connections may hang indefinitely in some environments.
@@ -507,13 +585,16 @@ export class McpClient {
       const storedOptions = existingSession.serverOptions ?? this.config.serverOptions ?? undefined;
       this.config.transport = this.config.transport ?? storedOptions?.transport;
       this.config.discoverResult = this.config.discoverResult ?? storedOptions?.discoverResult ?? undefined;
+      this.config.priorDiscovery = this.config.priorDiscovery ?? storedOptions?.priorDiscovery ?? undefined;
       this.config.clientMetadataUrl = this.config.clientMetadataUrl || storedOptions?.clientMetadataUrl;
-      const previousClientOptions = this.config.client;
+      this.config.skipOfflineAccessConsentPrompt =
+        this.config.skipOfflineAccessConsentPrompt ?? storedOptions?.skipOfflineAccessConsentPrompt;
       this.config.client = mergeMcpSdkClientOptions(storedOptions?.client, this.config.client);
-      if (!previousClientOptions && this.config.client && !this.client.transport) {
+      if (storedOptions?.client && !this.client.transport) {
         this.client = this.createSdkClient();
       }
       this.createdAt = existingSession.createdAt;
+      this._persistedStatus = existingSession.status;
     }
 
     if (!this.config.serverUrl || !this.config.callbackUrl || !this.config.serverId) {
@@ -521,6 +602,8 @@ export class McpClient {
     }
 
     this.config.clientMetadataUrl = this.config.clientMetadataUrl || this.config.serverOptions?.clientMetadataUrl;
+    this.config.skipOfflineAccessConsentPrompt =
+      this.config.skipOfflineAccessConsentPrompt ?? this.config.serverOptions?.skipOfflineAccessConsentPrompt;
 
     this.oauthProvider = this.config.oauthProvider ?? new StorageOAuthClientProvider({
       userId: this.config.userId,
@@ -532,6 +615,10 @@ export class McpClient {
       logoUri: this.config.logoUri,
       policyUri: this.config.policyUri,
       clientMetadataUrl: this.config.clientMetadataUrl,
+      sdkLogger: this.config.sdkLogger,
+      skipOfflineAccessConsentPrompt: this.config.skipOfflineAccessConsentPrompt,
+      scopeForRefresh: this.config.scopeForRefresh,
+      dpop: this.config.dpop,
       clientInformation: this.config.clientInformation,
       cachedTokens: this.config.cachedCredentials?.tokens,
       sessionStore: this._store,
@@ -598,6 +685,9 @@ export class McpClient {
         updatedAt,
         status: 'pending',
       });
+      this._persistedStatus = 'pending';
+    } else if (!this._persistedStatus && existingSession.status) {
+      this._persistedStatus = existingSession.status;
     }
 
     if (this.config.clientInformation?.client_id && this.oauthProvider?.saveClientInformation) {
@@ -619,14 +709,19 @@ export class McpClient {
     }
 
     if (this.config.hasSession) {
-      if (status === 'active') {
+      if (status === 'active' && this._persistedStatus === 'active') {
         const storedOptions = this.getStoredServerOptions();
         const currentOptions = this.config.serverOptions;
         const unchanged =
           currentOptions &&
           storedOptions.transport?.type === currentOptions.transport?.type &&
           storedOptions.transport?.protocolVersion === currentOptions.transport?.protocolVersion &&
-          JSON.stringify(storedOptions.discoverResult ?? null) === JSON.stringify(currentOptions.discoverResult ?? null);
+          storedOptions.transport?.redirectPolicy === currentOptions.transport?.redirectPolicy &&
+          storedOptions.clientMetadataUrl === currentOptions.clientMetadataUrl &&
+          storedOptions.skipOfflineAccessConsentPrompt === currentOptions.skipOfflineAccessConsentPrompt &&
+          JSON.stringify(storedOptions.client ?? null) === JSON.stringify(currentOptions.client ?? null) &&
+          JSON.stringify(storedOptions.discoverResult ?? null) === JSON.stringify(currentOptions.discoverResult ?? null) &&
+          JSON.stringify(storedOptions.priorDiscovery ?? null) === JSON.stringify(currentOptions.priorDiscovery ?? null);
         if (unchanged) {
           return;
         }
@@ -635,6 +730,7 @@ export class McpClient {
         ...this.storageSession,
         status,
       });
+      this._persistedStatus = status;
       return;
     }
 
@@ -650,6 +746,7 @@ export class McpClient {
         status,
       });
     }
+    this._persistedStatus = status;
   }
 
   /**
@@ -959,19 +1056,16 @@ export class McpClient {
       return this.cachedTools;
     }
 
-    let toolsAgg: Tool[] = [];
-    let toolsResult: ListToolsResult = { tools: [] };
-    do {
-      toolsResult = await this.withRetry(() =>
-        this.client!.listTools({ cursor: toolsResult.nextCursor }).catch(
-          this._capabilityErrorHandler({ tools: [] }, 'tools/list')
-        )
-      );
-      toolsAgg = toolsAgg.concat(toolsResult.tools);
-    } while (toolsResult.nextCursor);
+    // Delegates full pagination to the SDK (v2.2+), which auto-walks nextCursor,
+    // stops cleanly on repeated pages, and enforces ClientOptions.listMaxPages.
+    const toolsResult = await this.withRetry(() =>
+      this.client!.listTools().catch(
+        this._capabilityErrorHandler<ListToolsResult>({ tools: [] }, 'tools/list')
+      )
+    );
 
-    this.cachedTools = toolsAgg;
-    return toolsAgg;
+    this.cachedTools = toolsResult.tools;
+    return toolsResult.tools;
   }
 
   async fetchPrompts(): Promise<Prompt[]> {
@@ -979,18 +1073,13 @@ export class McpClient {
       return this.cachedPrompts;
     }
 
-    let promptsAgg: Prompt[] = [];
-    let promptsResult: ListPromptsResult = { prompts: [] };
-    do {
-      promptsResult = await this.withRetry(() =>
-        this.client!.listPrompts({ cursor: promptsResult.nextCursor }).catch(
-          this._capabilityErrorHandler({ prompts: [] }, 'prompts/list')
-        )
-      );
-      promptsAgg = promptsAgg.concat(promptsResult.prompts);
-    } while (promptsResult.nextCursor);
-    this.cachedPrompts = promptsAgg;
-    return promptsAgg;
+    const promptsResult = await this.withRetry(() =>
+      this.client!.listPrompts().catch(
+        this._capabilityErrorHandler<ListPromptsResult>({ prompts: [] }, 'prompts/list')
+      )
+    );
+    this.cachedPrompts = promptsResult.prompts;
+    return promptsResult.prompts;
   }
 
   async fetchResources(): Promise<Resource[]> {
@@ -998,18 +1087,13 @@ export class McpClient {
       return this.cachedResources;
     }
 
-    let resourcesAgg: Resource[] = [];
-    let resourcesResult: ListResourcesResult = { resources: [] };
-    do {
-      resourcesResult = await this.withRetry(() =>
-        this.client!.listResources({ cursor: resourcesResult.nextCursor }).catch(
-          this._capabilityErrorHandler({ resources: [] }, 'resources/list')
-        )
-      );
-      resourcesAgg = resourcesAgg.concat(resourcesResult.resources);
-    } while (resourcesResult.nextCursor);
-    this.cachedResources = resourcesAgg;
-    return resourcesAgg;
+    const resourcesResult = await this.withRetry(() =>
+      this.client!.listResources().catch(
+        this._capabilityErrorHandler<ListResourcesResult>({ resources: [] }, 'resources/list')
+      )
+    );
+    this.cachedResources = resourcesResult.resources;
+    return resourcesResult.resources;
   }
 
   async fetchResourceTemplates(): Promise<ResourceTemplateType[]> {
@@ -1017,20 +1101,16 @@ export class McpClient {
       return this.cachedResourceTemplates;
     }
 
-    let templatesAgg: ResourceTemplateType[] = [];
-    let templatesResult: ListResourceTemplatesResult = {
-      resourceTemplates: [],
-    };
-    do {
-      templatesResult = await this.withRetry(() =>
-        this.client!.listResourceTemplates({ cursor: templatesResult.nextCursor }).catch(
-          this._capabilityErrorHandler({ resourceTemplates: [] }, 'resources/templates/list')
+    const templatesResult = await this.withRetry(() =>
+      this.client!.listResourceTemplates().catch(
+        this._capabilityErrorHandler<ListResourceTemplatesResult>(
+          { resourceTemplates: [] },
+          'resources/templates/list'
         )
-      );
-      templatesAgg = templatesAgg.concat(templatesResult.resourceTemplates);
-    } while (templatesResult.nextCursor);
-    this.cachedResourceTemplates = templatesAgg;
-    return templatesAgg;
+      )
+    );
+    this.cachedResourceTemplates = templatesResult.resourceTemplates;
+    return templatesResult.resourceTemplates;
   }
 
   /**
@@ -1350,7 +1430,7 @@ export class McpClient {
   async disconnect(): Promise<void> {
     await this.closeRestoredListSubscription();
 
-    // Per the MCP Streamable HTTP spec (2025-11-25), clients SHOULD send an
+    // Per the MCP Streamable HTTP spec (2025-11-25 / 2026-07-28), clients SHOULD send an
     // HTTP DELETE with the mcp-session-id header when they no longer need a
     // session. The server MAY respond with 405 if it doesn't support explicit
     // termination — terminateSession() handles that gracefully.
@@ -1438,6 +1518,77 @@ export class McpClient {
   /** Gets the in-memory server/discover result from the SDK connection, when available. */
   getDiscoverResult(): DiscoverResult | undefined {
     return this._discoverResult;
+  }
+
+  /**
+   * Returns the underlying `@modelcontextprotocol/client` `Client` instance.
+   * Useful for advanced protocol features such as Tasks (SEP-2663), middleware
+   * (`client.use(...)`), or custom extension result types (`client.acceptResultType(...)`).
+   */
+  getSdkClient(): Client {
+    return this.client;
+  }
+
+  /**
+   * Creates a SEP-2640 `SkillsClient` bound to this connection's underlying SDK client.
+   */
+  getSkillsClient(options?: SkillsClientOptions): SkillsClient {
+    return new SkillsClient(this.client, options);
+  }
+
+  /**
+   * Lists skills published by the connected MCP server (SEP-2640).
+   * Returns an empty listing when the server does not advertise the skills extension.
+   */
+  async listSkills(
+    params?: { cursor?: string; skipInvalid?: boolean },
+    options?: RequestOptions,
+  ): Promise<SkillListing> {
+    const skillsClient = this.getSkillsClient(
+      params?.skipInvalid !== undefined ? { skipInvalid: params.skipInvalid } : undefined
+    );
+    return await this.withRetry(() =>
+      skillsClient.list(params?.cursor !== undefined ? { cursor: params.cursor } : {}, options)
+    );
+  }
+
+  /**
+   * Fetches a single skill entry by its `SKILL.md` URI (SEP-2640).
+   */
+  async getSkill(
+    uri: string,
+    options?: RequestOptions,
+  ): Promise<{ skill: Skill; ttlMs?: number; cacheScope?: SkillCacheScope }> {
+    const skillsClient = this.getSkillsClient();
+    return await this.withRetry(() => skillsClient.get(uri, options));
+  }
+
+  /**
+   * Reads and verifies a file from a skill (defaults to `SKILL.md`) per SEP-2640.
+   * Accepts either a `Skill` entry (from `listSkills`/`getSkill`) or a `SKILL.md` URI
+   * (in which case `getSkill(uri)` is called first so size/digest/frontmatter verification runs).
+   */
+  async readSkill(
+    skillOrUri: Skill | string,
+    path?: string,
+    options?: CacheableRequestOptions,
+  ): Promise<SkillFile> {
+    const skillsClient = this.getSkillsClient();
+    const skill = typeof skillOrUri === 'string'
+      ? (await this.withRetry(() => skillsClient.get(skillOrUri, options))).skill
+      : skillOrUri;
+    return await this.withRetry(() => skillsClient.read(skill, path, options));
+  }
+
+  /**
+   * Lists direct children of a skill directory via `resources/directory/read` (SEP-2640).
+   */
+  async readSkillDirectory(
+    uri: string,
+    options?: RequestOptions,
+  ): Promise<{ resources: DirectoryResource[]; ttlMs?: number; cacheScope?: SkillCacheScope }> {
+    const skillsClient = this.getSkillsClient();
+    return await this.withRetry(() => skillsClient.readDirectory(uri, options));
   }
 
   /** Returns the current session. */

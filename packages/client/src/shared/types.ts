@@ -2,7 +2,16 @@
  * Type definitions for MCP operations
  */
 import { Tool, CallToolResult, Prompt, Resource, ResourceTemplateType as ResourceTemplate, GetPromptResult, ReadResourceResult } from "@modelcontextprotocol/client";
-import type { DiscoverResult, ProtocolEra, Implementation } from "@modelcontextprotocol/client";
+import type { DiscoverResult, PriorDiscovery, ProtocolEra, Implementation } from "@modelcontextprotocol/client";
+import type {
+  Skill,
+  SkillListing,
+  SkillFile,
+  SkillCacheScope,
+  DirectoryResource,
+  InvalidSkillEntry,
+  SkillsClientOptions,
+} from "@modelcontextprotocol/client/ext/skills";
 
 // ---------------------------------------------------------------------------
 // Core Capability Interfaces
@@ -196,6 +205,10 @@ export type McpRpcMethod =
   | 'listResources'
   | 'readResource'
   | 'listResourceTemplates'
+  | 'listSkills'
+  | 'getSkill'
+  | 'readSkill'
+  | 'readSkillDirectory'
   | 'setToolPolicy'
   | 'getToolPolicy'
   | 'updateSession';
@@ -221,11 +234,12 @@ export interface ConnectParams {
   serverName: string;
   serverUrl: string;
   callbackUrl: string;
-  transport?: { type?: TransportType };
+  transport?: { type?: TransportType; redirectPolicy?: 'same-origin' | 'follow' };
   headers?: Record<string, string>;
   clientId?: string;
   clientSecret?: string;
   clientMetadataUrl?: string;
+  skipOfflineAccessConsentPrompt?: boolean;
   /**
    * Arbitrary caller-supplied key-value pairs stored alongside the session.
    * The library stores this opaquely and never reads or interprets it.
@@ -261,6 +275,32 @@ export interface ReadResourceParams {
   uri: string;
 }
 
+export interface ListSkillsParams {
+  sessionId: string;
+  cursor?: string;
+  skipInvalid?: boolean;
+}
+
+export interface GetSkillParams {
+  sessionId: string;
+  uri: string;
+}
+
+export interface ReadSkillParams {
+  sessionId: string;
+  /** Verified Skill entry from listSkills/getSkill, or omit and provide `uri`. */
+  skill?: Skill;
+  /** Skill URI (used to fetch the Skill entry via getSkill before verified read). */
+  uri?: string;
+  /** Optional relative path or absolute URI of a file within the skill (defaults to SKILL.md). */
+  path?: string;
+}
+
+export interface ReadSkillDirectoryParams {
+  sessionId: string;
+  uri: string;
+}
+
 export interface FinishAuthParams {
   state: string;
   code: string;
@@ -292,6 +332,10 @@ export type McpRpcParams =
   | CallToolParams
   | GetPromptParams
   | ReadResourceParams
+  | ListSkillsParams
+  | GetSkillParams
+  | ReadSkillParams
+  | ReadSkillDirectoryParams
   | FinishAuthParams
   | SetToolPolicyParams
   | GetToolPolicyParams
@@ -306,9 +350,12 @@ export interface SessionInfo {
   serverUrl?: string;
   transport?: TransportType;
   serverOptions?: {
+    clientMetadataUrl?: string;
+    skipOfflineAccessConsentPrompt?: boolean;
     client?: unknown;
-    transport?: { type?: TransportType; protocolVersion?: string };
+    transport?: { type?: TransportType; protocolVersion?: string; redirectPolicy?: 'same-origin' | 'follow' };
     discoverResult?: DiscoverResult;
+    priorDiscovery?: PriorDiscovery;
   } | null;
   createdAt?: number;
   updatedAt?: number;
@@ -414,7 +461,44 @@ export interface ListResourceTemplatesResult {
   }>;
 }
 
-export type { CallToolResult };
+export type ListSkillsRpcResult = SkillListing;
+
+export interface GetSkillRpcResult {
+  skill: Skill;
+  ttlMs?: number;
+  cacheScope?: SkillCacheScope;
+}
+
+/**
+ * JSON-safe wire representation of a verified `SkillFile` sent over HTTP/SSE RPC.
+ * `SSEClient.readSkill()` decodes `bytesBase64` back into a native `SkillFile` with `Uint8Array`.
+ */
+export interface SerializedSkillFile {
+  uri: string;
+  mimeType?: string;
+  bytesBase64: string;
+  text?: string;
+  verified: boolean;
+  frontmatter?: Record<string, unknown>;
+  body?: string;
+}
+
+export interface ReadSkillDirectoryRpcResult {
+  resources: DirectoryResource[];
+  ttlMs?: number;
+  cacheScope?: SkillCacheScope;
+}
+
+export type {
+  CallToolResult,
+  Skill,
+  SkillListing,
+  SkillFile,
+  SkillCacheScope,
+  DirectoryResource,
+  InvalidSkillEntry,
+  SkillsClientOptions,
+};
 
 /**
  * Model Context Protocol (MCP) Server Types
@@ -472,6 +556,8 @@ export type McpServerAuthRequest =
         clientMetadataUrl?: string;
         /** Requested OAuth scopes. */
         scopes?: string[];
+        /** Omit `prompt=consent` when requesting `offline_access` (e.g. Entra ID AADSTS90095). */
+        skipOfflineAccessConsentPrompt?: boolean;
       };
     };
 
@@ -499,6 +585,8 @@ export type McpServerAuth =
         clientMetadataUrl?: string;
         /** Configured or granted OAuth scopes. */
         scopes?: string[];
+        /** Whether `prompt=consent` is omitted for `offline_access`. */
+        skipOfflineAccessConsentPrompt?: boolean;
       };
     };
 
@@ -749,6 +837,54 @@ export interface McpServersListResourceTemplatesParameters {
 export interface McpServersListResourceTemplatesResponse {
   resourceTemplates: ResourceTemplate[];
 }
+
+export interface McpServersListSkillsParameters {
+  /** User or tenant identifier. */
+  userId: string;
+  /** Server identifier. */
+  serverId: string;
+  /** Optional pagination cursor (omit to auto-walk all pages). */
+  cursor?: string;
+  /** Return invalid entries in `invalid` instead of throwing. */
+  skipInvalid?: boolean;
+}
+
+export type McpServersListSkillsResponse = SkillListing;
+
+export interface McpServersGetSkillParameters {
+  /** User or tenant identifier. */
+  userId: string;
+  /** Server identifier. */
+  serverId: string;
+  /** SKILL.md URI of the skill to fetch. */
+  uri: string;
+}
+
+export type McpServersGetSkillResponse = GetSkillRpcResult;
+
+export interface McpServersReadSkillParameters {
+  /** User or tenant identifier. */
+  userId: string;
+  /** Server identifier. */
+  serverId: string;
+  /** Skill entry from `listSkills()`/`getSkill()`, or omit and provide `uri`. */
+  skill?: Skill;
+  /** SKILL.md URI (fetched via `getSkill()` before verified read when `skill` is omitted). */
+  uri?: string;
+  /** Relative path or absolute URI within the skill (defaults to `SKILL.md`). */
+  path?: string;
+}
+
+export interface McpServersReadSkillDirectoryParameters {
+  /** User or tenant identifier. */
+  userId: string;
+  /** Server identifier. */
+  serverId: string;
+  /** Directory URI to read. */
+  uri: string;
+}
+
+export type McpServersReadSkillDirectoryResponse = ReadSkillDirectoryRpcResult;
 
 
 

@@ -44,6 +44,12 @@ export interface NextMcpHandlerOptions {
    * Dynamic OAuth client metadata getter (per-request)
    */
   getClientMetadata?: (request: Request) => ClientMetadata | Promise<ClientMetadata>;
+
+  /**
+   * Allow browser RPC `connect`/`reconnect` requests to opt into `transport.redirectPolicy: 'follow'`.
+   * @default false
+   */
+  allowCrossOriginRedirects?: boolean;
 }
 
 export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
@@ -55,12 +61,14 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
     heartbeatInterval = 30000,
     clientDefaults,
     getClientMetadata,
+    allowCrossOriginRedirects = false,
   } = options;
 
   const toManagerOptions = (userId: string, resolvedClientMetadata?: ClientMetadata) => ({
     userId,
     heartbeatInterval,
     clientDefaults: resolvedClientMetadata,
+    allowCrossOriginRedirects,
   });
 
   async function resolveClientMetadata(request: Request): Promise<ClientMetadata | undefined> {

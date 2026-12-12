@@ -29,4 +29,9 @@ export type {
   ToolInfo,
   McpRpcRequest,
   McpRpcResponse,
+  Skill,
+  SkillFile,
+  ListSkillsRpcResult,
+  GetSkillRpcResult,
+  ReadSkillDirectoryRpcResult,
 } from '../shared/types';

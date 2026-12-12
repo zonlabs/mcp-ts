@@ -1,5 +1,6 @@
-import type { Tool } from '@modelcontextprotocol/client';
-import { McpClient, type McpListChangedEvent } from './client.js';
+import type { Tool, SdkLogger, StoredOAuthTokens } from '@modelcontextprotocol/client';
+import { McpClient, mergeMcpSdkClientOptions, type McpListChangedEvent, type McpSdkClientOptions } from './client.js';
+import type { DpopProviderOption } from './storage-oauth-provider.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
 import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo } from '../../shared/types.js';
 import { createToolPolicyGateway } from './tool-policy-gateway.js';
@@ -76,6 +77,18 @@ export interface McpManagerOptions {
     onSessionFailed?: (sessionId: string, error: unknown) => void;
     /** Called when a connected server reports a changed catalog list. */
     onListChanged?: (sessionId: string, event: McpListChangedEvent) => void;
+
+    /** Default MCP SDK v2.5 client options (e.g. `openTelemetry`, `logger`, `extensions`) applied to managed sessions. */
+    client?: McpSdkClientOptions;
+
+    /** Optional logger for internal OAuth SDK diagnostics across managed sessions. */
+    sdkLogger?: SdkLogger;
+
+    /** Opt-in scope hook for refresh-token requests across managed sessions. */
+    scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+
+    /** Opt-in DPoP session or factory across managed sessions. */
+    dpop?: DpopProviderOption;
 }
 
 /** @internal */
@@ -106,7 +119,7 @@ export class McpManager implements BaseClientProvider {
     private toolSessionMap = new Map<string, string>();
     private userId: string;
     private options: Required<Pick<McpManagerOptions, 'timeout' | 'maxRetries' | 'retryDelay'>> &
-        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged'>;
+        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'sdkLogger' | 'scopeForRefresh' | 'dpop'>;
 
     /**
      * @param userId - Unique identifier for the user (e.g. user ID or email).
@@ -391,6 +404,10 @@ export class McpManager implements BaseClientProvider {
 
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             try {
+                const mergedClientOptions = mergeMcpSdkClientOptions(
+                    session.serverOptions?.client,
+                    this.options.client,
+                );
                 const client = new McpClient({
                     userId: this.userId,
                     sessionId: session.sessionId,
@@ -400,11 +417,17 @@ export class McpManager implements BaseClientProvider {
                     serverName: session.serverName,
                     transport: session.serverOptions?.transport,
                     headers: session.headers,
-                    client: session.serverOptions?.client ?? undefined,
+                    client: mergedClientOptions,
                     serverOptions: session.serverOptions ?? undefined,
                     discoverResult: session.serverOptions?.discoverResult ?? undefined,
+                    priorDiscovery: session.serverOptions?.priorDiscovery ?? undefined,
+                    skipOfflineAccessConsentPrompt: session.serverOptions?.skipOfflineAccessConsentPrompt,
+                    sdkLogger: this.options.sdkLogger,
+                    scopeForRefresh: this.options.scopeForRefresh,
+                    dpop: this.options.dpop,
                     clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
                     hasSession: true,
+                    sessionStatus: session.status,
                     cachedCredentials: { tokens: session.tokens ?? undefined },
                     sessionStore: this._store,
                 });
