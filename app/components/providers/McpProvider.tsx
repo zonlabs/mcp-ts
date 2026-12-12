@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useMemo, useRef, useCallback } from 'react';
-import { useMcp, type McpConnection } from '@mcp-ts/client/react';
+import { useMcp, type McpConnection, type InputRequiredCallOptions } from '@mcp-ts/client/react';
 import type { ToolAccessResult, ToolPolicy } from '@/types/mcp';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { openAuthPopup } from '@/lib/auth-popup-utils';
@@ -18,7 +18,12 @@ export interface McpContextValue {
   connect: (params: ConnectParams) => Promise<string>;
   disconnect: (sessionId: string) => Promise<void>;
   reconnect: (params: ConnectParams) => Promise<string>;
-  callTool: (sessionId: string, toolName: string, args?: Record<string, unknown>) => Promise<unknown>;
+  callTool: (
+    sessionId: string,
+    toolName: string,
+    args?: Record<string, unknown>,
+    options?: InputRequiredCallOptions,
+  ) => Promise<unknown>;
   finishAuth: (state: string, code: string, iss?: string) => Promise<unknown>;
   updateToolPolicy: (
     sessionId: string,
@@ -204,9 +209,10 @@ function McpProviderInner({
   const callTool = useCallback(async (
     sessionId: string,
     toolName: string,
-    args?: Record<string, unknown>
+    args?: Record<string, unknown>,
+    options?: InputRequiredCallOptions,
   ): Promise<unknown> => {
-    return mcp.callTool(sessionId, toolName, args ?? {});
+    return mcp.callTool(sessionId, toolName, args ?? {}, options);
   }, [mcp]);
 
   const contextValue = useMemo<McpContextValue>(() => ({

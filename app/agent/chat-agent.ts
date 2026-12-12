@@ -9,7 +9,7 @@ import {
   toolSearch,
 } from "ai";
 import { experimental_codeModeTool } from "@ai-sdk/code-mode";
-import { McpManager } from "@mcp-ts/client";
+import { McpManager, isInputRequiredResult } from "@mcp-ts/client";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
 import { buildChatAgentInstructions, PINNED_REMOTE_TOOLS } from "@/agent/chat-agent-instructions";
 import { getModelConfig, resolveMaxTokens } from "@/lib/llm";
@@ -47,7 +47,14 @@ export async function createChatAgent(options: CreateChatAgentOptions = {}) {
   const memoryScope: MemoryScope = options.memoryScope ?? "global";
   const projectInstructions = options.projectInstructions || "";
 
-  const manager = new McpManager(userId);
+  const manager = new McpManager(userId, {
+    client: {
+      capabilities: {
+        elicitation: { form: {}, url: {} },
+      },
+      inputRequired: { autoFulfill: false },
+    },
+  });
 
   if (options.abortSignal) {
     options.abortSignal.addEventListener("abort", () => manager.disconnect(), { once: true });
@@ -59,6 +66,7 @@ export async function createChatAgent(options: CreateChatAgentOptions = {}) {
     await manager.connect();
     const mcpTools = await AIAdapter.getTools(manager, {
       deferLoading: true,
+      allowInputRequired: true,
       needsApproval: () => shouldRequireMcpToolApproval(userPreferences),
     });
     tools = {
@@ -126,12 +134,21 @@ export async function createChatAgent(options: CreateChatAgentOptions = {}) {
 
   const maxOutputTokens = resolveMaxTokens(options.llmConfig);
 
+  const hasInputRequiredToolResult = ({
+    steps,
+  }: {
+    steps: ReadonlyArray<{ toolResults?: ReadonlyArray<{ output: unknown }> }>;
+  }): boolean => {
+    const lastStep = steps[steps.length - 1];
+    return Boolean(lastStep?.toolResults?.some((tr) => isInputRequiredResult(tr.output)));
+  };
+
   return new ToolLoopAgent({
     model,
     instructions,
     tools: tools as ToolSet,
     prepareStep: compactStepMessages,
-    stopWhen: stepCountIs(30),
+    stopWhen: [stepCountIs(30), hasInputRequiredToolResult],
     maxOutputTokens,
     onFinish: () => {
       manager.disconnect();

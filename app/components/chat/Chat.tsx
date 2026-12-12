@@ -12,7 +12,13 @@ import { ChatSkeleton } from '@/components/chat/ChatSkeleton';
 import { LoadingSpinner } from '@/components/chat/LoadingSpinner';
 import { ChatEmptyState } from '@/components/chat/ChatEmptyState';
 import { ActiveMcpAppOverlay, type ActiveMcpApp } from '@/components/chat/ActiveMcpAppOverlay';
-import { MessagePartsRenderer } from '@/components/chat/MessagePartsRenderer';
+import {
+  isInputRequiredResult,
+  type InputRequiredResult,
+  type InputResponses,
+} from '@mcp-ts/client/react';
+import { useMcpContext } from '@/components/providers/McpProvider';
+import { MessagePartsRenderer, type ElicitSubmitParams } from '@/components/chat/MessagePartsRenderer';
 import { CompactionEventNotice } from '@/components/chat/ChatEvents';
 import { readUserPreferencesFromStorage } from '@/lib/user-preferences';
 import { normalizeLlmConfig, readLlmConfigFromStorage } from '@/components/chat/llmConfig';
@@ -164,6 +170,10 @@ export function Chat({
       baseUrl: normalized.baseUrl || undefined,
     };
   };
+
+  const [submittingToolCalls, setSubmittingToolCalls] = useState<Record<string, boolean>>({});
+  const [elicitErrors, setElicitErrors] = useState<Record<string, string>>({});
+  const { callTool } = useMcpContext();
 
   const { error, status, sendMessage, messages, addToolApprovalResponse, setMessages, regenerate, stop } = useChat<ChatUIMessage>({
     id: chatId,
@@ -428,6 +438,73 @@ export function Chat({
     });
   }, [upsertChat, chatId, addToolApprovalResponse]);
 
+  const handleElicitationSubmit = useCallback(async ({
+    messageId,
+    toolCallId,
+    sessionId,
+    serverId,
+    toolName,
+    args,
+    inputRequired,
+    inputResponses,
+  }: ElicitSubmitParams & { inputRequired: InputRequiredResult; inputResponses: InputResponses }) => {
+    if (!sessionId || !toolName) return;
+    setSubmittingToolCalls((prev) => ({ ...prev, [toolCallId]: true }));
+    setElicitErrors((prev) => {
+      if (!(toolCallId in prev)) return prev;
+      const next = { ...prev };
+      delete next[toolCallId];
+      return next;
+    });
+
+    try {
+      const nextResult = await callTool(sessionId, toolName, args, {
+        allowInputRequired: true,
+        requestState: inputRequired.requestState,
+        inputResponses,
+      });
+
+      const nextOutput = isInputRequiredResult(nextResult)
+        ? {
+            ...nextResult,
+            _meta: {
+              ...((nextResult as { _meta?: Record<string, unknown> })._meta ?? {}),
+              sessionId,
+              ...(serverId ? { serverId } : {}),
+              toolName,
+            },
+          }
+        : nextResult;
+
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id !== messageId
+            ? msg
+            : {
+                ...msg,
+                parts: msg.parts.map((part) =>
+                  isToolUIPart(part) && part.toolCallId === toolCallId
+                    ? ({ ...part, state: 'output-available', output: nextOutput } as typeof part)
+                    : part,
+                ),
+              },
+        ),
+      );
+
+      if (!isInputRequiredResult(nextResult)) {
+        upsertChat({ id: chatId });
+        await sendMessage();
+      }
+    } catch (err) {
+      setElicitErrors((prev) => ({
+        ...prev,
+        [toolCallId]: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setSubmittingToolCalls((prev) => ({ ...prev, [toolCallId]: false }));
+    }
+  }, [callTool, setMessages, upsertChat, chatId, sendMessage]);
+
   const renderMessageParts = useCallback((m: ChatUIMessage, isLastMessage: boolean, isThoughtOpen: boolean) => (
     <MessagePartsRenderer
       message={m}
@@ -439,6 +516,9 @@ export function Chat({
       onRegenerate={handleRegenerate}
       onApproveTool={handleApproveTool}
       onDenyTool={handleDenyTool}
+      onElicitSubmit={handleElicitationSubmit}
+      submittingToolCalls={submittingToolCalls}
+      elicitErrors={elicitErrors}
       onExpandMcpApp={setActiveMcpApp}
     />
   ), [
@@ -447,6 +527,9 @@ export function Chat({
     handleRegenerate,
     handleApproveTool,
     handleDenyTool,
+    handleElicitationSubmit,
+    submittingToolCalls,
+    elicitErrors,
     setActiveMcpApp,
   ]);
 
