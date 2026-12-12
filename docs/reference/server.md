@@ -17,6 +17,8 @@ const { GET, POST } = createNextMcpHandler({
   heartbeatInterval?: number,
   clientDefaults?: ClientMetadata,
   getClientMetadata?: (request) => ClientMetadata | Promise<ClientMetadata>,
+  allowCrossOriginRedirects?: boolean, // default: false
+  logger?: SdkLogger,
 });
 ```
 
@@ -41,6 +43,8 @@ const handler = createSSEHandler({
   heartbeatInterval?: number,
   clientDefaults?: ClientMetadata,
   getClientMetadata?: (request) => ClientMetadata | Promise<ClientMetadata>,
+  allowCrossOriginRedirects?: boolean, // default: false
+  logger?: SdkLogger,
 });
 ```
 
@@ -52,7 +56,7 @@ Mount the same handler for both the streamed `GET` endpoint and `POST` RPC calls
 `clientDefaults` and `getClientMetadata` can provide OAuth display metadata, a custom OAuth provider, and MCP SDK v2 client options:
 
 ```typescript
-import type { McpSdkClientOptions } from '@mcp-ts/client';
+import type { McpSdkClientOptions, SdkLogger, DpopProviderOption } from '@mcp-ts/client';
 
 interface ClientMetadata {
   clientName?: string;
@@ -60,6 +64,10 @@ interface ClientMetadata {
   logoUri?: string;
   policyUri?: string;
   clientMetadataUrl?: string;
+  logger?: SdkLogger;
+  skipOfflineAccessConsentPrompt?: boolean;
+  scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+  dpop?: DpopProviderOption;
   oauthProvider?: OAuthClientProvider;
   client?: McpSdkClientOptions;
 }
@@ -69,7 +77,7 @@ Static `clientDefaults` and dynamic `getClientMetadata()` results are merged. Ne
 
 #### MCP SDK v2 Options
 
-`McpSdkClientOptions` is an allowlisted subset of the official SDK `ClientOptions`. `mcp-ts` defaults `versionNegotiation` to `{ mode: 'auto' }` and persists the serializable client option subset under `serverOptions.client` on sessions. Live objects such as `responseCacheStore` can be passed at runtime but are not persisted. Pass MCP Apps UI extension capabilities explicitly when needed.
+`McpSdkClientOptions` is an allowlisted subset of the official SDK `ClientOptions`. `mcp-ts` defaults `versionNegotiation` to `{ mode: 'auto' }` and persists the serializable client option subset (including `openTelemetry`) under `serverOptions.client` on sessions. Runtime-only values (`responseCacheStore`, `logger`, `extensions`, `listChanged`) are not persisted. Pass MCP Apps UI extension capabilities explicitly when needed.
 
 ```typescript
 const client: McpSdkClientOptions = {
@@ -79,6 +87,9 @@ const client: McpSdkClientOptions = {
   listMaxPages: 128,
   cachePartition: 'user-id',
   defaultCacheTtlMs: 30000,
+  openTelemetry: true,
+  logger: mySdkLogger,
+  extensions: [myExtension],
 };
 ```
 
@@ -100,18 +111,26 @@ const client = new MCPClient({
   serverName?: string,
   serverUrl?: string,
   callbackUrl?: string,
-  transport?: { type?: 'sse' | 'streamable-http' },
+  transport?: { type?: 'sse' | 'streamable-http'; redirectPolicy?: 'same-origin' | 'follow' },
   serverOptions?: {
-    client?: McpSdkClientOptions,
-    transport?: { type?: 'sse' | 'streamable-http'; protocolVersion?: string },
+    client?: StoredMcpSdkClientOptions,
+    transport?: { type?: 'sse' | 'streamable-http'; protocolVersion?: string; redirectPolicy?: 'same-origin' | 'follow' },
     discoverResult?: DiscoverResult,
-  } | null
+    priorDiscovery?: PriorDiscovery,
+    clientMetadataUrl?: string,
+    skipOfflineAccessConsentPrompt?: boolean,
+  } | null,
+  priorDiscovery?: PriorDiscovery | null,
   onRedirect?: (authUrl: string) => void,
   clientName?: string,
   clientUri?: string,
   logoUri?: string,
   policyUri?: string,
   clientMetadataUrl?: string,
+  logger?: SdkLogger,
+  skipOfflineAccessConsentPrompt?: boolean,
+  scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>,
+  dpop?: DpopProviderOption,
 });
 ```
 
@@ -168,6 +187,12 @@ The authorization server advertises CIMD support in its OAuth metadata. If it do
 - `getNegotiatedProtocolVersion(): string | undefined`
 - `getProtocolEra(): 'legacy' | 'modern' | undefined`
 - `getDiscoverResult(): DiscoverResult | undefined`
+- `getSdkClient(): Client`
+- `getSkillsClient(options?): SkillsClient`
+- `listSkills(params?, options?): Promise<SkillListing>`
+- `getSkill(uri, options?): Promise<{ skill: Skill; ttlMs?: number; cacheScope?: SkillCacheScope }>`
+- `readSkill(skillOrUri, path?, options?): Promise<SkillFile>`
+- `readSkillDirectory(uri, options?): Promise<{ resources: DirectoryResource[]; ttlMs?: number; cacheScope?: SkillCacheScope }>`
 
 ---
 
@@ -182,6 +207,10 @@ const mcp = new McpManager(userId, {
   timeout: 15000,
   maxRetries: 2,
   retryDelay: 1000,
+  client?: McpSdkClientOptions,
+  logger?: SdkLogger,
+  scopeForRefresh?: (tokens) => string | undefined | Promise<string | undefined>,
+  dpop?: DpopProviderOption,
 });
 ```
 

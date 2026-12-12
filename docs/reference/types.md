@@ -60,9 +60,12 @@ interface Session {
   serverUrl: string;
   callbackUrl: string;
   serverOptions?: {
+    clientMetadataUrl?: string;
+    skipOfflineAccessConsentPrompt?: boolean;
     client?: StoredMcpSdkClientOptions;
-    transport?: { type?: 'sse' | 'streamable-http'; protocolVersion?: string };
+    transport?: { type?: 'sse' | 'streamable-http'; protocolVersion?: string; redirectPolicy?: 'same-origin' | 'follow' };
     discoverResult?: DiscoverResult;
+    priorDiscovery?: PriorDiscovery;
   } | null;
   status: 'pending' | 'active';
   createdAt: number;

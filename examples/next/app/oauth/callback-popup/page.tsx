@@ -1,8 +1,9 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, CheckCircle2, XCircle } from "lucide-react";
+import { useMcp } from "@mcp-ts/client/react";
 
 const AUTH_CODE_MESSAGE = "MCP_AUTH_CODE";
 const AUTH_RESULT_MESSAGE = "MCP_AUTH_RESULT";
@@ -21,6 +22,7 @@ function createAuthBroadcastChannel(): BroadcastChannel | null {
 }
 
 function PopupCallbackContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const code = searchParams.get("code");
   const state = searchParams.get("state");
@@ -28,15 +30,40 @@ function PopupCallbackContent() {
 
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState("");
+  const [isFullPageRedirect, setIsFullPageRedirect] = useState(false);
+  const finishAuthStartedRef = useRef(false);
 
   const resolvedState = state || searchParams.get("sessionId");
 
+  const { finishAuth } = useMcp({
+    url: "/api/mcp",
+    userId: process.env.NEXT_PUBLIC_MCP_USER_ID!,
+    autoConnect: true,
+    autoInitialize: false,
+  });
+
   useEffect(() => {
     if (!code || !resolvedState) {
-      if (!code || !resolvedState) {
-        setStatus("error");
-        setErrorMessage("Missing required OAuth parameters.");
-      }
+      setStatus("error");
+      setErrorMessage("Missing required OAuth parameters.");
+      return;
+    }
+
+    const isPopup = Boolean(window.opener) || window.name === "mcp-auth-popup";
+    if (!isPopup) {
+      setIsFullPageRedirect(true);
+      if (finishAuthStartedRef.current) return;
+      finishAuthStartedRef.current = true;
+
+      finishAuth(resolvedState, code, iss)
+        .then(() => {
+          setStatus("success");
+          window.setTimeout(() => router.replace("/"), 800);
+        })
+        .catch((err) => {
+          setStatus("error");
+          setErrorMessage(err instanceof Error ? err.message : "Authentication failed");
+        });
       return;
     }
 
@@ -87,7 +114,7 @@ function PopupCallbackContent() {
       window.removeEventListener("message", handleResult);
       channel?.close();
     };
-  }, [code, resolvedState]);
+  }, [code, resolvedState, iss, finishAuth, router]);
 
   return (
     <div className="flex items-center justify-center min-h-screen bg-gray-50/50 text-gray-900 font-sans p-4">
@@ -103,25 +130,28 @@ function PopupCallbackContent() {
             <XCircle className="w-14 h-14 text-red-500" />
           )}
         </div>
-        
+
         <h2 className="text-xl font-semibold text-gray-800 mb-2">
           {status === "loading" && "Authenticating..."}
           {status === "success" && "Successfully Connected!"}
           {status === "error" && "Authentication Failed"}
         </h2>
-        
+
         <p className="text-sm text-gray-500 max-w-[260px] leading-relaxed">
           {status === "loading" && "Please wait while we securely connect your workspace."}
-          {status === "success" && "Your workspace is now connected in the main window. This window will close automatically."}
+          {status === "success" &&
+            (isFullPageRedirect
+              ? "Your workspace is now connected. Redirecting you back..."
+              : "Your workspace is now connected in the main window. This window will close automatically.")}
           {status === "error" && errorMessage}
         </p>
 
         {status === "error" && (
-          <button 
-            onClick={() => window.close()}
+          <button
+            onClick={() => (isFullPageRedirect ? router.replace("/") : window.close())}
             className="mt-8 px-5 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-sm font-medium transition-colors"
           >
-            Close Window
+            {isFullPageRedirect ? "Return to App" : "Close Window"}
           </button>
         )}
       </div>

@@ -9,7 +9,7 @@ icon: "download"
 
 Before installing, ensure you have:
 
-- **Node.js 18+** - [Download Node.js](https://nodejs.org/)
+- **Node.js 20+** - [Download Node.js](https://nodejs.org/)
 - **Package manager** - npm, yarn, or pnpm
 - **Storage Backend** (optional, defaults to in-memory):
   - **Redis** - Production distributed storage
