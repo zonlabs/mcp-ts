@@ -29,6 +29,8 @@ export function deriveStatus(session: Session): McpServerConnectionStatus {
     session.tokens ||
     session.discoveryState ||
     session.authUrl ||
+    session.metadata?.oauthConfig ||
+    (session.status === 'pending' && !session.metadata?.lastError) ||
     session.serverOptions?.clientMetadataUrl ||
     session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
   );
@@ -75,6 +77,8 @@ export function deriveAuth(session: Session): McpServerAuth {
     session.tokens ||
     session.discoveryState ||
     session.authUrl ||
+    session.metadata?.oauthConfig ||
+    (session.status === 'pending' && !session.metadata?.lastError) ||
     session.serverOptions?.clientMetadataUrl ||
     session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
   );

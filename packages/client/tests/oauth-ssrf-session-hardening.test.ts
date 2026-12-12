@@ -1201,4 +1201,79 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       toolName: 'deploy',
     });
   });
+
+  test('McpServersResource.create returns auth_required with authorizationUrl when auth is omitted (auto OAuth)', async () => {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/.well-known/oauth-protected-resource/mcp' || url.pathname === '/.well-known/oauth-protected-resource') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            resource: `http://127.0.0.1:${port}/mcp`,
+            authorization_servers: [`http://127.0.0.1:${port}`],
+            scopes_supported: ['openid', 'offline_access'],
+            bearer_methods_supported: ['header'],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/.well-known/oauth-authorization-server') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            issuer: `http://127.0.0.1:${port}`,
+            authorization_endpoint: `http://127.0.0.1:${port}/authorize`,
+            token_endpoint: `http://127.0.0.1:${port}/token`,
+            registration_endpoint: `http://127.0.0.1:${port}/register`,
+            response_types_supported: ['code'],
+            code_challenge_methods_supported: ['S256'],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/register' && req.method === 'POST') {
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            client_id: 'dyn-client-1',
+            redirect_uris: ['https://mcp.linkos.in/oauth/mcp-callback'],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/mcp') {
+        res.writeHead(401, {
+          'Content-Type': 'application/json',
+          'WWW-Authenticate': `Bearer resource_metadata="http://127.0.0.1:${port}/.well-known/oauth-protected-resource"`,
+        });
+        res.end(JSON.stringify({ error: 'invalid_token' }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      const storage = new MemoryStorageBackend();
+      const resource = new McpServersResource({ storage });
+      const created = await resource.create({
+        userId: 'user-auto-oauth',
+        name: 'Auto OAuth Server',
+        url: `http://127.0.0.1:${port}/mcp`,
+        callbackUrl: 'https://mcp.linkos.in/oauth/mcp-callback',
+      });
+
+      expect(created.status.state).toBe('auth_required');
+      if (created.status.state !== 'auth_required') {
+        throw new Error('Expected auth_required status');
+      }
+      expect(created.status.authorizationUrl).toContain(`http://127.0.0.1:${port}/authorize`);
+      expect(created.status.authorizationUrl).toContain('state=');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

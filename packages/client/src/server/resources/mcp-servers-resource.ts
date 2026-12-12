@@ -285,6 +285,7 @@ export class McpServersResource {
       assertAllowedUrl(session.serverUrl, policy);
     }
     let authRedirectUrl: string | undefined;
+    let providerAuthUrl: string | undefined;
 
     if (session.enabled !== false) {
       // Validate connectivity and authentication
@@ -296,7 +297,8 @@ export class McpServersResource {
 
       try {
         await mcpClient.connect();
-        const hasAuthUrl = Boolean(authRedirectUrl || (mcpClient.oauthProvider as any)?.authUrl);
+        providerAuthUrl = (mcpClient.oauthProvider as any)?.authUrl;
+        const hasAuthUrl = Boolean(authRedirectUrl || providerAuthUrl);
         if (hasAuthUrl) {
           session.status = 'pending';
         } else {
@@ -307,7 +309,8 @@ export class McpServersResource {
           }
         }
       } catch (err: any) {
-        const hasAuthUrl = Boolean(authRedirectUrl || (mcpClient.oauthProvider as any)?.authUrl);
+        providerAuthUrl = (mcpClient.oauthProvider as any)?.authUrl;
+        const hasAuthUrl = Boolean(authRedirectUrl || providerAuthUrl);
         if (hasAuthUrl) {
           session.status = 'pending';
         } else {
@@ -325,13 +328,29 @@ export class McpServersResource {
         }
       } finally {
         // Always disconnect the temporary probe client — it is not pooled
-        await mcpClient.disconnect().catch(() => {});
+        await mcpClient.disconnect().catch(() => { });
       }
     }
 
-    const existing = await this.storage.get(session.userId, session.sessionId);
+    const resolvedAuthUrl = authRedirectUrl || providerAuthUrl;
+    if (resolvedAuthUrl) {
+      session.authUrl = resolvedAuthUrl;
+    }
+
+    const existing = await this.storage.get(session.userId, session.sessionId, {
+      includeCredentials: true,
+    });
     if (existing) {
-      await this.storage.update(session.userId, session.sessionId, session);
+      await this.storage.update(session.userId, session.sessionId, {
+        status: session.status,
+        enabled: session.enabled,
+        ...(session.metadata !== undefined ? { metadata: session.metadata } : {}),
+        ...(session.toolPolicy !== undefined ? { toolPolicy: session.toolPolicy } : {}),
+        ...(resolvedAuthUrl ? { authUrl: resolvedAuthUrl } : {}),
+        ...(session.serverOptions
+          ? { serverOptions: { ...existing.serverOptions, ...session.serverOptions } }
+          : {}),
+      });
     } else {
       await this.storage.create(session);
     }
@@ -341,11 +360,23 @@ export class McpServersResource {
     if (session.clientInformation) {
       await this.storage.patchCredentials(session.userId, session.sessionId, {
         clientInformation: session.clientInformation,
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
-    const result = toMcpServer(session);
-    if (authRedirectUrl && result.status.state === 'auth_required') {
+    const persisted =
+      (await this.storage.get(session.userId, session.sessionId, { includeCredentials: true })) ??
+      session;
+    if (resolvedAuthUrl && !persisted.authUrl) {
+      persisted.authUrl = resolvedAuthUrl;
+    }
+
+    const result = toMcpServer(persisted);
+    if (resolvedAuthUrl && session.status === 'pending') {
+      result.status = {
+        state: 'auth_required',
+        authorizationUrl: resolvedAuthUrl,
+      };
+    } else if (authRedirectUrl && result.status.state === 'auth_required') {
       result.status.authorizationUrl = authRedirectUrl;
     }
     return result;
@@ -389,14 +420,14 @@ export class McpServersResource {
     if (patch.clientInformation) {
       await this.storage.patchCredentials(params.userId, existing.sessionId, {
         clientInformation: patch.clientInformation,
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     const key = this.getClientKey(params.userId, existing.sessionId);
     const existingClient = this.clientPool.get(key);
     if (existingClient) {
       this.clientPool.delete(key);
-      await existingClient.disconnect().catch(() => {});
+      await existingClient.disconnect().catch(() => { });
     }
 
     return toMcpServer({ ...existing, ...patch });
@@ -415,7 +446,7 @@ export class McpServersResource {
       const existingClient = this.clientPool.get(key);
       if (existingClient) {
         this.clientPool.delete(key);
-        await existingClient.disconnect().catch(() => {});
+        await existingClient.disconnect().catch(() => { });
       }
       if (this.onDeleteSession) {
         await this.onDeleteSession(params.userId, session.sessionId);
@@ -495,7 +526,7 @@ export class McpServersResource {
     try {
       const parsedUrl = new URL(authUrl);
       state = parsedUrl.searchParams.get('state') || '';
-    } catch {}
+    } catch { }
 
     const creds = await this.storage.getCredentials(params.userId, session.sessionId);
     const createdAt = creds?.oauthState?.createdAt ?? Date.now();
@@ -595,13 +626,13 @@ export class McpServersResource {
     const client = await this.getClient(params.userId, params.serverId);
     const inputOptions =
       params.allowInputRequired !== undefined ||
-      params.inputResponses !== undefined ||
-      params.requestState !== undefined
+        params.inputResponses !== undefined ||
+        params.requestState !== undefined
         ? {
-            allowInputRequired: params.allowInputRequired,
-            inputResponses: params.inputResponses,
-            requestState: params.requestState,
-          }
+          allowInputRequired: params.allowInputRequired,
+          inputResponses: params.inputResponses,
+          requestState: params.requestState,
+        }
         : undefined;
     try {
       return inputOptions
@@ -644,13 +675,13 @@ export class McpServersResource {
     const client = await this.getClient(params.userId, params.serverId);
     const inputOptions =
       params.allowInputRequired !== undefined ||
-      params.inputResponses !== undefined ||
-      params.requestState !== undefined
+        params.inputResponses !== undefined ||
+        params.requestState !== undefined
         ? {
-            allowInputRequired: params.allowInputRequired,
-            inputResponses: params.inputResponses,
-            requestState: params.requestState,
-          }
+          allowInputRequired: params.allowInputRequired,
+          inputResponses: params.inputResponses,
+          requestState: params.requestState,
+        }
         : undefined;
     return inputOptions
       ? await client.getPrompt(params.name, params.args, inputOptions)
@@ -687,13 +718,13 @@ export class McpServersResource {
     const client = await this.getClient(params.userId, params.serverId);
     const inputOptions =
       params.allowInputRequired !== undefined ||
-      params.inputResponses !== undefined ||
-      params.requestState !== undefined
+        params.inputResponses !== undefined ||
+        params.requestState !== undefined
         ? {
-            allowInputRequired: params.allowInputRequired,
-            inputResponses: params.inputResponses,
-            requestState: params.requestState,
-          }
+          allowInputRequired: params.allowInputRequired,
+          inputResponses: params.inputResponses,
+          requestState: params.requestState,
+        }
         : undefined;
     return inputOptions
       ? await client.readResource(params.uri, inputOptions)
