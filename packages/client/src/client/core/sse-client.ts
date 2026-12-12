@@ -26,6 +26,12 @@ import type {
   ListPromptsResult,
   ListResourcesResult,
   ListResourceTemplatesResult,
+  ListSkillsRpcResult,
+  GetSkillRpcResult,
+  SerializedSkillFile,
+  ReadSkillDirectoryRpcResult,
+  Skill,
+  SkillFile,
   SetToolPolicyResult,
   GetToolPolicyResult,
   UpdateSessionResult,
@@ -163,6 +169,38 @@ export class SSEClient {
 
   async readResource(sessionId: string, uri: string): Promise<unknown> {
     return this.sendRequest('readResource', { sessionId, uri });
+  }
+
+  async listSkills(
+    sessionId: string,
+    options?: { cursor?: string; skipInvalid?: boolean }
+  ): Promise<ListSkillsRpcResult> {
+    return this.sendRequest<ListSkillsRpcResult>('listSkills', {
+      sessionId,
+      ...(options?.cursor !== undefined ? { cursor: options.cursor } : {}),
+      ...(options?.skipInvalid !== undefined ? { skipInvalid: options.skipInvalid } : {}),
+    });
+  }
+
+  async getSkill(sessionId: string, uri: string): Promise<GetSkillRpcResult> {
+    return this.sendRequest<GetSkillRpcResult>('getSkill', { sessionId, uri });
+  }
+
+  async readSkill(sessionId: string, skillOrUri: Skill | string, path?: string): Promise<SkillFile> {
+    const serialized = await this.sendRequest<SerializedSkillFile>('readSkill', {
+      sessionId,
+      ...(typeof skillOrUri === 'string' ? { uri: skillOrUri } : { skill: skillOrUri }),
+      ...(path !== undefined ? { path } : {}),
+    });
+    const { bytesBase64, ...rest } = serialized;
+    return {
+      ...rest,
+      bytes: decodeBase64ToBytes(bytesBase64),
+    };
+  }
+
+  async readSkillDirectory(sessionId: string, uri: string): Promise<ReadSkillDirectoryRpcResult> {
+    return this.sendRequest<ReadSkillDirectoryRpcResult>('readSkillDirectory', { sessionId, uri });
   }
 
   preloadToolUiResources(sessionId: string, tools: Array<{ name: string; _meta?: unknown }>): void {
@@ -397,6 +435,15 @@ export class SSEClient {
         console.log(prefix, message);
     }
   }
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const binary = globalThis.atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 

@@ -30,6 +30,7 @@ export default defineConfig({
     'vue',
     'ioredis',
     '@modelcontextprotocol/client',
+    /^@modelcontextprotocol\/client\/.*/,
     '@neondatabase/serverless',
     'fs',
     'path',

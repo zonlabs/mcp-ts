@@ -13,7 +13,7 @@
  * @module sse-handler
  */
 
-import type { OAuthClientProvider } from '@modelcontextprotocol/client';
+import type { OAuthClientProvider, SdkLogger, StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { McpConnectionEvent, McpObservabilityEvent } from '../../shared/events.js';
 import type {
   McpRpcRequest,
@@ -25,6 +25,10 @@ import type {
   CallToolParams,
   GetPromptParams,
   ReadResourceParams,
+  ListSkillsParams,
+  GetSkillParams,
+  ReadSkillParams,
+  ReadSkillDirectoryParams,
   FinishAuthParams,
   SessionListResult,
   ConnectResult,
@@ -35,6 +39,10 @@ import type {
   ListPromptsResult,
   ListResourcesResult,
   ListResourceTemplatesResult,
+  ListSkillsRpcResult,
+  GetSkillRpcResult,
+  SerializedSkillFile,
+  ReadSkillDirectoryRpcResult,
   CallToolResult,
   SetToolPolicyParams,
   SetToolPolicyResult,
@@ -46,7 +54,7 @@ import type {
 import { RpcErrorCodes, UnauthorizedError } from '../../shared/errors.js';
 import { isConnectionEvent, isRpcResponseEvent } from '../../shared/event-routing.js';
 import { parseOAuthState } from '../../shared/utils.js';
-import { McpClient, type McpSdkClientOptions } from '../mcp/client.js';
+import { McpClient, mergeMcpSdkClientOptions, type McpSdkClientOptions } from '../mcp/client.js';
 import { sessions, generateServerId, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
 import {
   createToolId,
@@ -55,7 +63,7 @@ import {
   validateToolPolicyAgainstTools,
 } from '../storage/tool-policy.js';
 import { createToolPolicyGateway } from '../mcp/tool-policy-gateway.js';
-import { runWithCodeVerifierState } from '../mcp/storage-oauth-provider.js';
+import { runWithCodeVerifierState, type DpopProviderOption } from '../mcp/storage-oauth-provider.js';
 
 // ---------------------------------------------------------------------------
 // Public Types
@@ -68,6 +76,11 @@ export interface ClientMetadata {
   logoUri?: string;
   policyUri?: string;
   clientMetadataUrl?: string;
+  /** Unified MCP SDK logger for `Client` and OAuth diagnostics. */
+  logger?: SdkLogger;
+  skipOfflineAccessConsentPrompt?: boolean;
+  scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+  dpop?: DpopProviderOption;
   oauthProvider?: OAuthClientProvider;
   client?: McpSdkClientOptions;
 }
@@ -92,6 +105,19 @@ export interface SSEHandlerOptions {
    * metadata varies by request (headers, subdomain, etc.).
    */
   getClientMetadata?: (request?: unknown) => ClientMetadata | Promise<ClientMetadata>;
+
+  /**
+   * Allow browser RPC `connect`/`reconnect` requests to opt into `transport.redirectPolicy: 'follow'`.
+   * Defaults to `false` so untrusted clients cannot weaken the SDK's `'same-origin'` redirect guard.
+   * @default false
+   */
+  allowCrossOriginRedirects?: boolean;
+
+  /**
+   * Default MCP SDK logger (`Client` + OAuth `sdkLogger`) applied when not overridden
+   * by `clientDefaults.logger` or `getClientMetadata().logger`.
+   */
+  logger?: SdkLogger;
 }
 
 // ---------------------------------------------------------------------------
@@ -103,44 +129,6 @@ const DEFAULT_HEARTBEAT_MS = 30_000;
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/** Merges nested SDK client options from handler defaults and dynamic metadata. */
-function mergeClientCapabilities(
-  defaults?: NonNullable<McpSdkClientOptions['capabilities']>,
-  override?: NonNullable<McpSdkClientOptions['capabilities']>,
-): NonNullable<McpSdkClientOptions['capabilities']> | undefined {
-  if (!defaults && !override) return undefined;
-
-  return {
-    ...defaults,
-    ...override,
-    extensions: defaults?.extensions || override?.extensions
-      ? {
-          ...defaults?.extensions,
-          ...override?.extensions,
-        }
-      : undefined,
-  };
-}
-
-function mergeMcpSdkClientOptions(
-  defaults?: McpSdkClientOptions,
-  override?: McpSdkClientOptions,
-): McpSdkClientOptions | undefined {
-  if (!defaults && !override) return undefined;
-
-  return {
-    ...defaults,
-    ...override,
-    versionNegotiation: defaults?.versionNegotiation || override?.versionNegotiation
-      ? {
-          ...defaults?.versionNegotiation,
-          ...override?.versionNegotiation,
-        }
-      : undefined,
-    capabilities: mergeClientCapabilities(defaults?.capabilities, override?.capabilities),
-  };
-}
 
 export function mergeClientMetadata(defaults: ClientMetadata, override?: ClientMetadata): ClientMetadata {
   if (!override) return defaults;
@@ -372,6 +360,10 @@ export class SSEConnectionManager {
       case 'listResources':       return this.listResources(request.params as SessionParams);
       case 'listResourceTemplates': return this.listResourceTemplates(request.params as SessionParams);
       case 'readResource':        return this.readResource(request.params as ReadResourceParams);
+      case 'listSkills':          return this.listSkills(request.params as ListSkillsParams);
+      case 'getSkill':            return this.getSkill(request.params as GetSkillParams);
+      case 'readSkill':           return this.readSkill(request.params as ReadSkillParams);
+      case 'readSkillDirectory':  return this.readSkillDirectory(request.params as ReadSkillDirectoryParams);
       default:
         throw new Error(`Unknown RPC method: ${request.method}`);
     }
@@ -420,7 +412,8 @@ export class SSEConnectionManager {
     this.sendEvent(validatingStateEvent(params.sessionId, session));
 
     try {
-      const client = this.restoreClient(session);
+      const metadata = await this.getResolvedClientMetadata();
+      const client = this.restoreClient(session, metadata);
       this.attachClientEvents(client);
 
       await client.connect();
@@ -454,14 +447,32 @@ export class SSEConnectionManager {
    * `UnauthorizedError` is treated as a pending-auth state and returned as
    * a successful result (the client will then redirect to the auth URL).
    */
+  private validateRpcTransportOptions(
+    transport?: ConnectParams['transport'],
+  ): ConnectParams['transport'] {
+    if (!transport) return undefined;
+    if (transport.redirectPolicy === 'follow' && !this.options.allowCrossOriginRedirects) {
+      throw new Error(
+        'Cross-origin redirects (transport.redirectPolicy: "follow") are disabled by server policy',
+      );
+    }
+    const sanitized: NonNullable<ConnectParams['transport']> = {
+      ...(transport.type !== undefined ? { type: transport.type } : {}),
+      ...(transport.redirectPolicy !== undefined ? { redirectPolicy: transport.redirectPolicy } : {}),
+    };
+    return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+  }
+
   private async connect(params: ConnectParams): Promise<ConnectResult> {
     const headers  = normalizeHeaders(params.headers);
     const serverId = this.normalizeServerId(params.serverId);
+    const transport = this.validateRpcTransportOptions(params.transport);
 
     const existing = await this.findExistingSession(serverId, params.serverUrl);
     if (existing) {
       if (existing.status === 'pending') {
-        const client = this.restoreClient(existing);
+        const metadata = await this.getResolvedClientMetadata();
+        const client = this.restoreClient(existing, metadata);
         this.cacheClient(existing.sessionId, client);
         return this.connectAndDiscover(client, existing.sessionId, serverId);
       }
@@ -486,13 +497,16 @@ export class SSEConnectionManager {
       serverName:   params.serverName,
       serverUrl:    params.serverUrl,
       callbackUrl:  params.callbackUrl,
-      transport: params.transport,
+      transport,
       headers,
       clientInformation,
       sessionStore: this.observedStore,
       metadata:     params.metadata,
       ...metadata,
       ...(params.clientMetadataUrl ? { clientMetadataUrl: params.clientMetadataUrl } : {}),
+      ...(params.skipOfflineAccessConsentPrompt !== undefined
+        ? { skipOfflineAccessConsentPrompt: params.skipOfflineAccessConsentPrompt }
+        : {}),
     });
 
     this.cacheClient(sessionId, client);
@@ -507,6 +521,7 @@ export class SSEConnectionManager {
   private async reconnect(params: ReconnectParams): Promise<ConnectResult> {
     const headers  = normalizeHeaders(params.headers);
     const serverId = this.normalizeServerId(params.serverId);
+    const validatedTransport = this.validateRpcTransportOptions(params.transport);
 
     const existing = await this.findExistingSession(serverId, params.serverUrl);
     const sessionId = existing ? existing.sessionId : await sessions.generateSessionId();
@@ -527,20 +542,44 @@ export class SSEConnectionManager {
         }
       : undefined;
 
+    const mergedTransport = validatedTransport || existing?.serverOptions?.transport
+      ? {
+          ...existing?.serverOptions?.transport,
+          ...validatedTransport,
+        }
+      : undefined;
+
     const client = new McpClient({
+      ...metadata,
       userId:       this.userId,
       sessionId,
       serverId,
       serverName:   params.serverName,
       serverUrl:    params.serverUrl,
       callbackUrl:  params.callbackUrl,
-      transport: params.transport,
+      transport:    mergedTransport,
       headers,
-      clientInformation,
+      hasSession:   Boolean(existing),
+      sessionStatus: existing?.status,
+      serverOptions: existing?.serverOptions ?? undefined,
+      discoverResult: existing?.serverOptions?.discoverResult ?? undefined,
+      priorDiscovery: existing?.serverOptions?.priorDiscovery ?? undefined,
+      clientInformation:
+        clientInformation ??
+        existing?.clientInformation ??
+        (existing?.clientId ? { client_id: existing.clientId } : undefined),
+      cachedCredentials: existing ? { tokens: existing.tokens ?? undefined } : undefined,
       sessionStore: this.observedStore,
-      ...metadata,
+      metadata:     params.metadata ?? existing?.metadata,
+      client: mergeMcpSdkClientOptions(existing?.serverOptions?.client, metadata.client),
       ...(existing?.serverOptions?.clientMetadataUrl ? { clientMetadataUrl: existing.serverOptions.clientMetadataUrl } : {}),
       ...(params.clientMetadataUrl ? { clientMetadataUrl: params.clientMetadataUrl } : {}),
+      ...(existing?.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
+        ? { skipOfflineAccessConsentPrompt: existing.serverOptions.skipOfflineAccessConsentPrompt }
+        : {}),
+      ...(params.skipOfflineAccessConsentPrompt !== undefined
+        ? { skipOfflineAccessConsentPrompt: params.skipOfflineAccessConsentPrompt }
+        : {}),
     });
 
     this.cacheClient(sessionId, client);
@@ -587,22 +626,7 @@ export class SSEConnectionManager {
 
     try {
       const metadata = await this.getResolvedClientMetadata();
-
-      const client = new McpClient({
-        userId:       this.userId,
-        sessionId,
-        serverId:     session.serverId,
-        serverName:   session.serverName,
-        serverUrl:    session.serverUrl,
-        callbackUrl:  session.callbackUrl,
-        headers:      session.headers,
-        oauthProvider: metadata.oauthProvider,
-        hasSession:   true,
-        cachedCredentials: { tokens: session.tokens ?? undefined },
-        sessionStore: this.observedStore,
-        metadata:     session.metadata,
-        ...metadata,
-      });
+      const client = this.restoreClient(session, metadata);
 
       this.attachClientEvents(client);
 
@@ -770,14 +794,54 @@ export class SSEConnectionManager {
   }
 
   // -----------------------------------------------------------------------
+  // Skills (SEP-2640)
+  // -----------------------------------------------------------------------
+
+  /** Lists skills published by the remote MCP server. */
+  private async listSkills(params: ListSkillsParams): Promise<ListSkillsRpcResult> {
+    const client = await this.getOrCreateClient(params.sessionId);
+    return client.listSkills({
+      ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
+      ...(params.skipInvalid !== undefined ? { skipInvalid: params.skipInvalid } : {}),
+    });
+  }
+
+  /** Fetches a single skill entry by its `SKILL.md` URI. */
+  private async getSkill(params: GetSkillParams): Promise<GetSkillRpcResult> {
+    const client = await this.getOrCreateClient(params.sessionId);
+    return client.getSkill(params.uri);
+  }
+
+  /** Reads and verifies a skill file, serializing `Uint8Array` bytes as base64 for JSON RPC. */
+  private async readSkill(params: ReadSkillParams): Promise<SerializedSkillFile> {
+    if (!params.skill && !params.uri) {
+      throw new Error('Either skill or uri is required');
+    }
+    const client = await this.getOrCreateClient(params.sessionId);
+    const file = await client.readSkill(params.skill ?? params.uri!, params.path);
+    const { bytes, ...rest } = file;
+    return {
+      ...rest,
+      bytesBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+    };
+  }
+
+  /** Lists direct children of a skill directory via `resources/directory/read`. */
+  private async readSkillDirectory(params: ReadSkillDirectoryParams): Promise<ReadSkillDirectoryRpcResult> {
+    const client = await this.getOrCreateClient(params.sessionId);
+    return client.readSkillDirectory(params.uri);
+  }
+
+  // -----------------------------------------------------------------------
   // Internal Helpers
   // -----------------------------------------------------------------------
 
-  /** Resolves client metadata: `getClientMetadata()` → `clientDefaults` → `{}`. */
+  /** Resolves client metadata: `getClientMetadata()` → `clientDefaults` → `{ logger }`. */
   private async getResolvedClientMetadata(request?: unknown): Promise<ClientMetadata> {
-    let metadata: ClientMetadata = this.options.clientDefaults
-      ? { ...this.options.clientDefaults }
-      : {};
+    let metadata: ClientMetadata = {
+      ...(this.options.logger ? { logger: this.options.logger } : {}),
+      ...(this.options.clientDefaults ?? {}),
+    };
 
     if (this.options.getClientMetadata) {
       metadata = mergeClientMetadata(metadata, await this.options.getClientMetadata(request));
@@ -860,6 +924,7 @@ export class SSEConnectionManager {
    */
   private restoreClient(session: Session, metadata?: ClientMetadata): McpClient {
     return new McpClient({
+      ...metadata,
       userId:       this.userId,
       sessionId:     session.sessionId,
       serverId:      session.serverId,
@@ -870,13 +935,20 @@ export class SSEConnectionManager {
       headers:       session.headers,
       oauthProvider: metadata?.oauthProvider,
       hasSession:    true,
+      sessionStatus: session.status,
       cachedCredentials: { tokens: session.tokens ?? undefined },
       clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
       serverOptions: session.serverOptions ?? undefined,
       discoverResult: session.serverOptions?.discoverResult ?? undefined,
+      priorDiscovery: session.serverOptions?.priorDiscovery ?? undefined,
+      ...(session.serverOptions?.clientMetadataUrl !== undefined
+        ? { clientMetadataUrl: session.serverOptions.clientMetadataUrl }
+        : {}),
+      ...(session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
+        ? { skipOfflineAccessConsentPrompt: session.serverOptions.skipOfflineAccessConsentPrompt }
+        : {}),
       sessionStore:  this.observedStore,
       metadata:      session.metadata,
-      ...metadata,
       client: mergeMcpSdkClientOptions(session.serverOptions?.client, metadata?.client),
     });
   }

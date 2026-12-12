@@ -40,7 +40,11 @@ export {
   createToolPolicyGateway,
   ToolPolicyGateway,
 } from './mcp/tool-policy-gateway.js';
-export { StorageOAuthClientProvider } from './mcp/storage-oauth-provider.js';
+export {
+  StorageOAuthClientProvider,
+  type StorageOAuthClientProviderOptions,
+  type DpopProviderOption,
+} from './mcp/storage-oauth-provider.js';
 import type { SessionStore } from './storage/types.js';
 import { sessions } from './storage/index.js';
 import {
@@ -59,6 +63,14 @@ export interface ClientOptions {
    * Defaults to global `sessions` store.
    */
   storage?: SessionStore;
+  /** Default MCP SDK v2.5 client options (e.g., `openTelemetry`, `logger`, `extensions`). */
+  client?: McpServersResourceOptions['client'];
+  /** Unified MCP SDK logger for `Client` and OAuth diagnostics. */
+  logger?: McpServersResourceOptions['logger'];
+  /** Opt-in scope hook for refresh-token requests. */
+  scopeForRefresh?: McpServersResourceOptions['scopeForRefresh'];
+  /** Opt-in DPoP session or factory for sender-constrained tokens. */
+  dpop?: McpServersResourceOptions['dpop'];
 }
 
 /**
@@ -72,6 +84,10 @@ export class Client {
     this.storage = options.storage ?? sessions;
     this.mcpServers = new McpServersResource({
       storage: this.storage,
+      client: options.client,
+      logger: options.logger,
+      scopeForRefresh: options.scopeForRefresh,
+      dpop: options.dpop,
     });
   }
 }
@@ -112,7 +128,9 @@ export { createNextMcpHandler, type NextMcpHandlerOptions, type AuthenticatedUse
 export { sanitizeServerLabel } from '../shared/utils.js';
 export { encryptObject, decryptObject } from './storage/crypto.js';
 
-/** Re-export shared types */
+/** Re-export shared types & helpers */
+export { createObservabilityLogger } from '../shared/events.js';
+
 export type {
   McpConnectionEvent,
   McpConnectionState,
@@ -144,7 +162,21 @@ export type {
   SessionMutationType,
 } from './storage/types.js';
 
-/** Re-export MCP SDK types for convenience */
+/** Re-export MCP SDK types & helpers for convenience */
+export {
+  DpopSession,
+  generateDpopKeyPair,
+  AuthorizationServerMismatchError,
+  InsufficientScopeError,
+  IssuerMismatchError,
+} from '@modelcontextprotocol/client';
+
+export {
+  SkillsClient,
+  SkillVerificationError,
+  SKILLS_EXTENSION_ID,
+} from '@modelcontextprotocol/client/ext/skills';
+
 export type {
   OAuthClientMetadata,
   OAuthClientInformation,
@@ -157,8 +189,24 @@ export type {
   StoredOAuthTokens,
   OAuthTokens,
   DiscoverResult,
+  PriorDiscovery,
   ProtocolEra,
+  SdkLogger,
+  ClientExtension,
+  ClientExtensionContext,
+  DpopKeyPair,
+  DpopAlg,
 } from '@modelcontextprotocol/client';
+
+export type {
+  Skill,
+  SkillListing,
+  SkillFile,
+  SkillCacheScope,
+  DirectoryResource,
+  InvalidSkillEntry,
+  SkillsClientOptions,
+} from '@modelcontextprotocol/client/ext/skills';
 
 export type {
   ListToolsResult,

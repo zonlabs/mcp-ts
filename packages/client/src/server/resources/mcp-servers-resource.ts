@@ -1,6 +1,7 @@
 import type { SessionStore, Session } from '../storage/types.js';
 import { sessions } from '../storage/index.js';
-import { McpClient } from '../mcp/client.js';
+import { McpClient, mergeMcpSdkClientOptions, type McpClientOptions, type McpSdkClientOptions } from '../mcp/client.js';
+import type { DpopProviderOption } from '../mcp/storage-oauth-provider.js';
 import { parseOAuthState } from '../../shared/utils.js';
 import { STATE_EXPIRATION_MS } from '../../shared/constants.js';
 import { discoverOAuthServerInfo } from '@modelcontextprotocol/client';
@@ -8,7 +9,10 @@ import type {
   CallToolResult,
   GetPromptResult,
   ReadResourceResult,
+  SdkLogger,
+  StoredOAuthTokens,
 } from '@modelcontextprotocol/client';
+import type { SkillFile } from '@modelcontextprotocol/client/ext/skills';
 import type {
   McpServer,
   McpServersFindParameters,
@@ -34,6 +38,13 @@ import type {
   McpServersReadResourceParameters,
   McpServersListResourceTemplatesParameters,
   McpServersListResourceTemplatesResponse,
+  McpServersListSkillsParameters,
+  McpServersListSkillsResponse,
+  McpServersGetSkillParameters,
+  McpServersGetSkillResponse,
+  McpServersReadSkillParameters,
+  McpServersReadSkillDirectoryParameters,
+  McpServersReadSkillDirectoryResponse,
 } from '../../shared/types.js';
 import {
   toMcpServer,
@@ -47,6 +58,14 @@ export interface McpServersResourceOptions {
   storage?: SessionStore;
   /** Optional hook to remove session from active in-memory connection pools */
   onDeleteSession?: (userId: string, sessionId: string) => Promise<void> | void;
+  /** Default MCP SDK v2.5 client options (e.g., `openTelemetry`, `logger`, `extensions`). */
+  client?: McpSdkClientOptions;
+  /** Unified MCP SDK logger for `Client` and OAuth diagnostics. */
+  logger?: SdkLogger;
+  /** Opt-in scope hook for refresh-token requests. */
+  scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+  /** Opt-in DPoP session or factory for sender-constrained tokens. */
+  dpop?: DpopProviderOption;
 }
 
 /**
@@ -56,15 +75,51 @@ export interface McpServersResourceOptions {
 export class McpServersResource {
   private readonly storage: SessionStore;
   private readonly onDeleteSession?: (userId: string, sessionId: string) => Promise<void> | void;
+  private readonly clientOptions?: McpSdkClientOptions;
+  private readonly logger?: SdkLogger;
+  private readonly scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+  private readonly dpop?: DpopProviderOption;
   private readonly clientPool = new Map<string, McpClient>();
 
   constructor(options: McpServersResourceOptions = {}) {
     this.storage = options.storage ?? sessions;
     this.onDeleteSession = options.onDeleteSession;
+    this.clientOptions = options.client;
+    this.logger = options.logger;
+    this.scopeForRefresh = options.scopeForRefresh;
+    this.dpop = options.dpop;
   }
 
   private getClientKey(userId: string, targetId: string): string {
     return `${userId}:${targetId}`;
+  }
+
+  private createClientForSession(
+    session: Session,
+    overrides: Partial<McpClientOptions> = {},
+  ): McpClient {
+    return new McpClient({
+      userId: session.userId,
+      sessionId: session.sessionId,
+      serverId: session.serverId,
+      serverUrl: session.serverUrl,
+      serverName: session.serverName,
+      callbackUrl: session.callbackUrl,
+      transport: session.serverOptions?.transport,
+      headers: session.headers,
+      client: mergeMcpSdkClientOptions(session.serverOptions?.client, this.clientOptions),
+      serverOptions: session.serverOptions ?? undefined,
+      discoverResult: session.serverOptions?.discoverResult ?? undefined,
+      priorDiscovery: session.serverOptions?.priorDiscovery ?? undefined,
+      clientMetadataUrl: session.serverOptions?.clientMetadataUrl,
+      skipOfflineAccessConsentPrompt: session.serverOptions?.skipOfflineAccessConsentPrompt,
+      logger: this.logger,
+      scopeForRefresh: this.scopeForRefresh,
+      dpop: this.dpop,
+      sessionStatus: session.status,
+      sessionStore: this.storage,
+      ...overrides,
+    });
   }
 
   /**
@@ -85,17 +140,7 @@ export class McpServersResource {
       return existing;
     }
 
-    const mcpClient = new McpClient({
-      userId: session.userId,
-      sessionId: session.sessionId,
-      serverId: session.serverId,
-      serverUrl: session.serverUrl,
-      serverName: session.serverName,
-      callbackUrl: session.callbackUrl,
-      headers: session.headers,
-      clientMetadataUrl: session.serverOptions?.clientMetadataUrl,
-      sessionStore: this.storage,
-    });
+    const mcpClient = this.createClientForSession(session);
 
     await mcpClient.connect();
     this.clientPool.set(key, mcpClient);
@@ -204,16 +249,7 @@ export class McpServersResource {
 
     if (session.enabled !== false) {
       // Validate connectivity and authentication
-      const mcpClient = new McpClient({
-        userId: session.userId,
-        sessionId: session.sessionId,
-        serverId: session.serverId,
-        serverUrl: session.serverUrl,
-        serverName: session.serverName,
-        callbackUrl: session.callbackUrl,
-        headers: session.headers,
-        clientMetadataUrl: session.serverOptions?.clientMetadataUrl,
-        sessionStore: this.storage,
+      const mcpClient = this.createClientForSession(session, {
         onRedirect: (url: string) => {
           authRedirectUrl = url;
         },
@@ -371,16 +407,10 @@ export class McpServersResource {
 
     let authRedirectUrl: string | undefined;
 
-    const mcpClient = new McpClient({
+    const mcpClient = this.createClientForSession(session, {
       userId: params.userId,
-      sessionId: session.sessionId,
-      serverId: session.serverId,
-      serverUrl: session.serverUrl,
-      serverName: session.serverName,
       callbackUrl: params.callbackUrl || session.callbackUrl,
-      headers: session.headers,
       clientMetadataUrl: params.clientMetadataUrl || session.serverOptions?.clientMetadataUrl,
-      sessionStore: this.storage,
       onRedirect: (url: string) => {
         authRedirectUrl = url;
       },
@@ -445,13 +475,8 @@ export class McpServersResource {
       throw new Error(`MCP server session "${serverId}" not found for user "${params.userId}"`);
     }
 
-    const mcpClient = new McpClient({
+    const mcpClient = this.createClientForSession(session, {
       userId: params.userId,
-      sessionId: session.sessionId,
-      serverId: session.serverId,
-      serverUrl: session.serverUrl,
-      callbackUrl: session.callbackUrl,
-      sessionStore: this.storage,
     });
 
     await mcpClient.finishAuth(params.code, params.state, params.iss);
@@ -577,6 +602,55 @@ export class McpServersResource {
     const client = await this.getClient(params.userId, params.serverId);
     const templates = await client.fetchResourceTemplates();
     return { resourceTemplates: templates };
+  }
+
+  /**
+   * Lists skills published by an MCP server (SEP-2640).
+   */
+  async listSkills(params: McpServersListSkillsParameters): Promise<McpServersListSkillsResponse> {
+    if (!params.userId || !params.serverId) {
+      throw new Error('userId and serverId are required');
+    }
+    const client = await this.getClient(params.userId, params.serverId);
+    return await client.listSkills({
+      ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
+      ...(params.skipInvalid !== undefined ? { skipInvalid: params.skipInvalid } : {}),
+    });
+  }
+
+  /**
+   * Fetches a single skill entry by its `SKILL.md` URI (SEP-2640).
+   */
+  async getSkill(params: McpServersGetSkillParameters): Promise<McpServersGetSkillResponse> {
+    if (!params.userId || !params.serverId || !params.uri) {
+      throw new Error('userId, serverId, and uri are required');
+    }
+    const client = await this.getClient(params.userId, params.serverId);
+    return await client.getSkill(params.uri);
+  }
+
+  /**
+   * Reads and verifies a file from a skill (SEP-2640).
+   */
+  async readSkill(params: McpServersReadSkillParameters): Promise<SkillFile> {
+    if (!params.userId || !params.serverId || (!params.skill && !params.uri)) {
+      throw new Error('userId, serverId, and either skill or uri are required');
+    }
+    const client = await this.getClient(params.userId, params.serverId);
+    return await client.readSkill(params.skill ?? params.uri!, params.path);
+  }
+
+  /**
+   * Lists direct children of a skill directory via `resources/directory/read` (SEP-2640).
+   */
+  async readSkillDirectory(
+    params: McpServersReadSkillDirectoryParameters
+  ): Promise<McpServersReadSkillDirectoryResponse> {
+    if (!params.userId || !params.serverId || !params.uri) {
+      throw new Error('userId, serverId, and uri are required');
+    }
+    const client = await this.getClient(params.userId, params.serverId);
+    return await client.readSkillDirectory(params.uri);
   }
 }
 

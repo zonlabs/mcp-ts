@@ -5,6 +5,7 @@
  * - POST + JSON accepts direct RPC result response
  */
 
+import type { SdkLogger } from '@modelcontextprotocol/client';
 import { SSEConnectionManager, mergeClientMetadata, type ClientMetadata } from './sse-handler.js';
 import type { McpConnectionEvent, McpObservabilityEvent } from '../../shared/events.js';
 import { isConnectionEvent, isRpcResponseEvent } from '../../shared/event-routing.js';
@@ -44,6 +45,18 @@ export interface NextMcpHandlerOptions {
    * Dynamic OAuth client metadata getter (per-request)
    */
   getClientMetadata?: (request: Request) => ClientMetadata | Promise<ClientMetadata>;
+
+  /**
+   * Allow browser RPC `connect`/`reconnect` requests to opt into `transport.redirectPolicy: 'follow'`.
+   * @default false
+   */
+  allowCrossOriginRedirects?: boolean;
+
+  /**
+   * Unified MCP SDK logger for `Client` and OAuth diagnostics.
+   * Falls back to `console` when omitted.
+   */
+  logger?: SdkLogger;
 }
 
 export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
@@ -55,17 +68,24 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
     heartbeatInterval = 30000,
     clientDefaults,
     getClientMetadata,
+    allowCrossOriginRedirects = false,
+    logger,
   } = options;
 
   const toManagerOptions = (userId: string, resolvedClientMetadata?: ClientMetadata) => ({
     userId,
     heartbeatInterval,
     clientDefaults: resolvedClientMetadata,
+    allowCrossOriginRedirects,
   });
 
   async function resolveClientMetadata(request: Request): Promise<ClientMetadata | undefined> {
-    if (!getClientMetadata) return clientDefaults;
-    return mergeClientMetadata(clientDefaults ?? {}, await getClientMetadata(request));
+    const baseDefaults: ClientMetadata | undefined =
+      logger && !clientDefaults?.logger
+        ? { ...clientDefaults, logger }
+        : clientDefaults;
+    if (!getClientMetadata) return baseDefaults;
+    return mergeClientMetadata(baseDefaults ?? {}, await getClientMetadata(request));
   }
 
   async function GET(): Promise<Response> {
@@ -180,12 +200,18 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
       });
     } catch (error) {
       const err = error instanceof Error ? error : new Error('Unknown error');
-      console.error('[MCP Next Handler] Failed to handle RPC', {
+      const errorPayload = {
         userId,
         message: err.message,
         stack: err.stack,
         rawBody: rawBody.slice(0, 500),
-      });
+      };
+      const errorLogger = logger ?? clientDefaults?.logger;
+      if (errorLogger) {
+        errorLogger.warn?.('[MCP Next Handler] Failed to handle RPC', errorPayload);
+      } else {
+        console.error('[MCP Next Handler] Failed to handle RPC', errorPayload);
+      }
       return Response.json(
         {
           error: {

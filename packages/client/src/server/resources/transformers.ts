@@ -29,7 +29,8 @@ export function deriveStatus(session: Session): McpServerConnectionStatus {
     session.tokens ||
     session.discoveryState ||
     session.authUrl ||
-    session.serverOptions?.clientMetadataUrl
+    session.serverOptions?.clientMetadataUrl ||
+    session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
   );
 
   if (isOAuth) {
@@ -74,7 +75,8 @@ export function deriveAuth(session: Session): McpServerAuth {
     session.tokens ||
     session.discoveryState ||
     session.authUrl ||
-    session.serverOptions?.clientMetadataUrl
+    session.serverOptions?.clientMetadataUrl ||
+    session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
   );
 
   if (isOAuth) {
@@ -91,6 +93,10 @@ export function deriveAuth(session: Session): McpServerAuth {
       existingConfig.clientMetadataUrl ||
       session.serverOptions?.clientMetadataUrl;
 
+    const skipOfflineAccessConsentPrompt =
+      existingConfig.skipOfflineAccessConsentPrompt ??
+      session.serverOptions?.skipOfflineAccessConsentPrompt;
+
     const scopes =
       existingConfig.scopes ||
       (session.tokens as any)?.scope?.split(' ').filter(Boolean);
@@ -98,6 +104,7 @@ export function deriveAuth(session: Session): McpServerAuth {
     const config: NonNullable<Extract<McpServerAuth, { type: 'oauth' }>['config']> = {
       ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
       ...(scopes && scopes.length > 0 ? { scopes } : {}),
+      ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
     };
 
     return {
@@ -211,6 +218,15 @@ export function toSession(params: McpServersCreateParameters): Session {
 
   const clientMetadataUrl =
     params.auth?.type === 'oauth' ? params.auth.config?.clientMetadataUrl : undefined;
+  const skipOfflineAccessConsentPrompt =
+    params.auth?.type === 'oauth' ? params.auth.config?.skipOfflineAccessConsentPrompt : undefined;
+  const serverOptions =
+    clientMetadataUrl !== undefined || skipOfflineAccessConsentPrompt !== undefined
+      ? {
+          ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
+          ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
+        }
+      : undefined;
 
   const clientInformation =
     params.auth?.type === 'oauth' && params.auth.config?.clientId
@@ -235,7 +251,7 @@ export function toSession(params: McpServersCreateParameters): Session {
       createdAt: now,
       updatedAt: now,
       ...(clientInformation ? { clientInformation } : {}),
-      ...(clientMetadataUrl ? { serverOptions: { clientMetadataUrl } } : {}),
+      ...(serverOptions ? { serverOptions } : {}),
       ...(params.toolPolicy ? { toolPolicy: normalizeToolPolicy(params.toolPolicy) } : {}),
     };
 }
@@ -258,11 +274,14 @@ export function toSessionPatch(
 
   const clientMetadataUrl =
     params.auth?.type === 'oauth' ? params.auth.config?.clientMetadataUrl : undefined;
+  const skipOfflineAccessConsentPrompt =
+    params.auth?.type === 'oauth' ? params.auth.config?.skipOfflineAccessConsentPrompt : undefined;
 
-  if (clientMetadataUrl !== undefined) {
+  if (clientMetadataUrl !== undefined || skipOfflineAccessConsentPrompt !== undefined) {
     patch.serverOptions = {
       ...(existingSession.serverOptions || {}),
-      clientMetadataUrl: clientMetadataUrl || undefined,
+      ...(clientMetadataUrl !== undefined ? { clientMetadataUrl: clientMetadataUrl || undefined } : {}),
+      ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
     };
   }
 
@@ -283,12 +302,26 @@ export function toSessionPatch(
       patch.tokens = null;
       patch.discoveryState = null;
       patch.authUrl = null;
+      if (existingSession.serverOptions?.clientMetadataUrl !== undefined || existingSession.serverOptions?.skipOfflineAccessConsentPrompt !== undefined) {
+        patch.serverOptions = {
+          ...(patch.serverOptions ?? existingSession.serverOptions ?? {}),
+          clientMetadataUrl: undefined,
+          skipOfflineAccessConsentPrompt: undefined,
+        };
+      }
     } else if (params.auth.type === 'custom-headers' && params.auth.headers) {
       patch.headers = { ...params.auth.headers };
       delete metadata.oauthConfig;
       patch.tokens = null;
       patch.discoveryState = null;
       patch.authUrl = null;
+      if (existingSession.serverOptions?.clientMetadataUrl !== undefined || existingSession.serverOptions?.skipOfflineAccessConsentPrompt !== undefined) {
+        patch.serverOptions = {
+          ...(patch.serverOptions ?? existingSession.serverOptions ?? {}),
+          clientMetadataUrl: undefined,
+          skipOfflineAccessConsentPrompt: undefined,
+        };
+      }
     } else if (params.auth.type === 'oauth') {
       const oauthConfig = params.auth.config;
       if (oauthConfig) {
@@ -311,6 +344,13 @@ export function toSessionPatch(
       patch.authUrl = null;
       patch.clientId = null;
       patch.clientInformation = null;
+      if (existingSession.serverOptions?.clientMetadataUrl !== undefined || existingSession.serverOptions?.skipOfflineAccessConsentPrompt !== undefined) {
+        patch.serverOptions = {
+          ...(patch.serverOptions ?? existingSession.serverOptions ?? {}),
+          clientMetadataUrl: undefined,
+          skipOfflineAccessConsentPrompt: undefined,
+        };
+      }
     }
   }
 

@@ -11,6 +11,8 @@ import type {
     OAuthDiscoveryState,
     StoredOAuthClientInformation,
     StoredOAuthTokens,
+    SdkLogger,
+    DpopSession,
 } from "@modelcontextprotocol/client";
 import { nanoid } from "nanoid";
 import { sessions, type SessionCredentials, type SessionStore } from "../storage/index.js";
@@ -84,6 +86,10 @@ export interface AgentsOAuthProvider extends OAuthClientProvider {
     deleteCodeVerifier(): Promise<void>;
 }
 
+export type DpopProviderOption =
+    | DpopSession
+    | (() => DpopSession | undefined | Promise<DpopSession | undefined>);
+
 export interface StorageOAuthClientProviderOptions {
     userId: string;
     serverId: string;
@@ -98,6 +104,14 @@ export interface StorageOAuthClientProviderOptions {
     cachedTokens?: OAuthTokens;
     sessionStore?: SessionStore;
     onRedirect?: (url: string) => void;
+    /** Optional logger for internal OAuth SDK diagnostics (defaults to console). */
+    sdkLogger?: SdkLogger;
+    /** Omit `prompt=consent` for `offline_access` (e.g., Microsoft Entra ID AADSTS90095). */
+    skipOfflineAccessConsentPrompt?: boolean;
+    /** Opt-in scope hook for refresh-token requests (e.g., Microsoft Entra ID AADSTS90009). */
+    scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+    /** Opt-in DPoP (RFC 9449 / SEP-1932) session or factory for sender-constrained tokens. */
+    dpop?: DpopProviderOption;
 }
 
 /**
@@ -115,7 +129,12 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
     private readonly logoUri?: string;
     private readonly policyUri?: string;
     private readonly _clientMetadataUrl?: string;
+    private readonly _sdkLogger?: SdkLogger;
+    private readonly _skipOfflineAccessConsentPrompt?: boolean;
     private readonly staticClientInformation?: StoredOAuthClientInformation;
+
+    public readonly scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
+    public readonly dpop?: () => DpopSession | undefined | Promise<DpopSession | undefined>;
 
     private _cachedClientInformation?: StoredOAuthClientInformation;
     private _store: SessionStore;
@@ -141,6 +160,15 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
         this.policyUri = options.policyUri;
         validateClientMetadataUrl(options.clientMetadataUrl);
         this._clientMetadataUrl = options.clientMetadataUrl;
+        this._sdkLogger = options.sdkLogger;
+        this._skipOfflineAccessConsentPrompt = options.skipOfflineAccessConsentPrompt;
+        if (options.scopeForRefresh) {
+            this.scopeForRefresh = options.scopeForRefresh;
+        }
+        if (options.dpop) {
+            const dpopOpt = options.dpop;
+            this.dpop = typeof dpopOpt === 'function' ? dpopOpt : () => dpopOpt;
+        }
         this.staticClientInformation = options.clientInformation as StoredOAuthClientInformation | undefined;
         this._cachedClientInformation = options.clientInformation as StoredOAuthClientInformation | undefined;
         if (options.clientInformation?.client_id) {
@@ -168,6 +196,14 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
 
     get clientMetadataUrl(): string | undefined {
         return this._clientMetadataUrl;
+    }
+
+    get sdkLogger(): SdkLogger | undefined {
+        return this._sdkLogger;
+    }
+
+    get skipOfflineAccessConsentPrompt(): boolean | undefined {
+        return this._skipOfflineAccessConsentPrompt;
     }
 
     get clientId() {

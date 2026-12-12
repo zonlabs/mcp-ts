@@ -8,6 +8,7 @@ import type {
     OAuthDiscoveryState,
     ClientOptions,
     DiscoverResult,
+    PriorDiscovery,
 } from "@modelcontextprotocol/client";
 
 export interface OAuthState {
@@ -25,6 +26,7 @@ export type StoredMcpTransportType = 'sse' | 'streamable-http';
 export interface StoredMcpTransportOptions {
     type?: StoredMcpTransportType;
     protocolVersion?: string;
+    redirectPolicy?: 'same-origin' | 'follow';
 }
 
 export type StoredMcpSdkClientOptions = Pick<
@@ -37,13 +39,16 @@ export type StoredMcpSdkClientOptions = Pick<
     | 'listMaxPages'
     | 'cachePartition'
     | 'defaultCacheTtlMs'
+    | 'openTelemetry'
 >;
 
 export interface StoredMcpServerOptions {
     clientMetadataUrl?: string;
+    skipOfflineAccessConsentPrompt?: boolean;
     client?: StoredMcpSdkClientOptions;
     transport?: StoredMcpTransportOptions;
     discoverResult?: DiscoverResult;
+    priorDiscovery?: PriorDiscovery;
 }
 export interface ToolPolicy {
     mode: ToolPolicyMode;
