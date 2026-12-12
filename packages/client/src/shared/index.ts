@@ -42,6 +42,15 @@ export type {
   ListToolsResponse,
   CallToolRequest,
   CallToolResponse,
+  // Stateless 2026-07-28 input_required / elicitation types
+  InputRequiredCallOptions,
+  InputRequiredResult,
+  InputRequests,
+  InputResponses,
+  InputRequest,
+  InputResponse,
+  ElicitRequest,
+  ElicitResult,
   // RPC param types
   ConnectParams,
   DisconnectParams,
@@ -118,6 +127,7 @@ export {
   isConnectError,
   isListToolsSuccess,
   isCallToolSuccess,
+  isInputRequiredResult,
 } from './types';
 
 // Utilities

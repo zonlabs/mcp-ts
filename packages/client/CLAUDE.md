@@ -54,7 +54,7 @@ Each backend implements `init()` for health checks and runtime validation.
 ### MCP SDK v2.5 Protocol Support
 - `McpSdkClientOptions` is exported from `@mcp-ts/client` as the supported allowlist of official SDK client options (including `openTelemetry`, `logger`, and `extensions`).
 - `normalizeMcpSdkClientOptions()` defaults `versionNegotiation` to `{ mode: 'auto' }` and does not inject SDK capabilities.
-- Sessions persist Cloudflare-style `serverOptions`: `client`, `transport` (including `redirectPolicy`), `discoverResult`, `priorDiscovery`, `clientMetadataUrl`, and `skipOfflineAccessConsentPrompt` in one JSON object.
+- Sessions persist `serverOptions`: `client`, `transport` (including `redirectPolicy`, `sessionId`, `onInsufficientScope`, `maxStepUpRetries`), `discoverResult`, `priorDiscovery`, `authorizationRounds`, `clientMetadataUrl`, and `skipOfflineAccessConsentPrompt` in one JSON object.
 - Restored clients pass `connect({ prior })` when `priorDiscovery` or `discoverResult` is available.
 - `responseCacheStore`, `logger`, `extensions`, `listChanged`, `scopeForRefresh`, and `dpop` are runtime-only and are not serialized to storage.
 - A single `logger` (`SdkLogger` from `@modelcontextprotocol/client`) feeds SDK `Client`, OAuth `sdkLogger`, `McpManager`, `McpServersResource`, `SSEConnectionManager`, and `NextMcpHandler`; use `createObservabilityLogger()` to bridge SDK diagnostics into `onObservabilityEvent`.

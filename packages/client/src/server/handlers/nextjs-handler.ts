@@ -6,6 +6,7 @@
  */
 
 import type { SdkLogger } from '@modelcontextprotocol/client';
+import type { UrlPolicy } from '../mcp/url-policy.js';
 import { SSEConnectionManager, mergeClientMetadata, type ClientMetadata } from './sse-handler.js';
 import type { McpConnectionEvent, McpObservabilityEvent } from '../../shared/events.js';
 import { isConnectionEvent, isRpcResponseEvent } from '../../shared/event-routing.js';
@@ -57,6 +58,13 @@ export interface NextMcpHandlerOptions {
    * Falls back to `console` when omitted.
    */
   logger?: SdkLogger;
+
+  /**
+   * Outbound URL / SSRF policy enforced on MCP server URLs and redirect hops.
+   * Defaults to blocking private/internal/metadata hosts while allowing loopback.
+   * Pass a custom `UrlPolicy` or `false` to disable.
+   */
+  urlPolicy?: UrlPolicy | false;
 }
 
 export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
@@ -70,6 +78,7 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
     getClientMetadata,
     allowCrossOriginRedirects = false,
     logger,
+    urlPolicy,
   } = options;
 
   const toManagerOptions = (userId: string, resolvedClientMetadata?: ClientMetadata) => ({
@@ -77,6 +86,7 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
     heartbeatInterval,
     clientDefaults: resolvedClientMetadata,
     allowCrossOriginRedirects,
+    urlPolicy,
   });
 
   async function resolveClientMetadata(request: Request): Promise<ClientMetadata | undefined> {
@@ -138,7 +148,7 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
           const response = await manager.handleRequest(body as any);
           return Response.json(response);
         } finally {
-          manager.dispose();
+          await manager.dispose({ terminateSession: false }).catch(() => {});
         }
       }
 
@@ -184,7 +194,7 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
           } satisfies McpRpcResponse);
         } finally {
           streamWritable = false;
-          manager.dispose();
+          await manager.dispose({ terminateSession: false }).catch(() => {});
           writer.close().catch(() => { });
         }
       })();

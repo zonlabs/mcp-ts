@@ -4,7 +4,11 @@ import Link from "next/link";
 import { nanoid } from "nanoid";
 import { PanelLeftClose, Server } from "lucide-react";
 import { useState } from "react";
-import { useMcpOAuthPopup, type McpClient } from "@mcp-ts/client/react";
+import {
+  useMcpOAuthPopup,
+  type InputRequiredCallOptions,
+  type McpClient,
+} from "@mcp-ts/client/react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import ConnectForm from "./dashboard/ConnectForm";
@@ -101,6 +105,8 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
   };
 
   const handleSelectTool = (sessionId: string, toolName: string) => {
+    setToolResult(null);
+    setElicitationError(undefined);
     setSelectedTool({ sessionId, toolName });
   };
 
@@ -108,10 +114,14 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
     sessionId: string,
     toolName: string,
     toolArgs: string,
+    options?: InputRequiredCallOptions,
   ) => {
     try {
       const args = JSON.parse(toolArgs);
-      const result = await callTool(sessionId, toolName, args);
+      const result = await callTool(sessionId, toolName, args, {
+        ...options,
+        allowInputRequired: true,
+      });
       return result;
     } catch (err) {
       return {
@@ -121,17 +131,34 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
   };
 
   const [toolResult, setToolResult] = useState<unknown>(null);
+  const [elicitationError, setElicitationError] = useState<string | undefined>(undefined);
   const [isExecuting, setIsExecuting] = useState(false);
 
   const executeToolWrapper = async (
     sessionId: string,
     toolName: string,
     toolArgs: string,
+    options?: InputRequiredCallOptions,
   ) => {
+    const isContinuation = Boolean(options?.inputResponses || options?.requestState);
     setIsExecuting(true);
-    setToolResult(null);
-    const result = await handleExecuteTool(sessionId, toolName, toolArgs);
-    setToolResult(result);
+    setElicitationError(undefined);
+    if (!isContinuation) {
+      setToolResult(null);
+    }
+
+    const result = await handleExecuteTool(sessionId, toolName, toolArgs, options);
+    if (
+      isContinuation &&
+      result &&
+      typeof result === "object" &&
+      "error" in result &&
+      typeof (result as { error?: unknown }).error === "string"
+    ) {
+      setElicitationError((result as { error: string }).error);
+    } else {
+      setToolResult(result);
+    }
     setIsExecuting(false);
     return result;
   };
@@ -195,16 +222,19 @@ export default function McpSidebar({ mcpClient, onCollapse }: McpSidebarProps) {
         </div>
       </div>
 
-      {/* ToolExecutor: JSON run dialog only — no McpAppRenderer here */}
+      {/* ToolExecutor: JSON run + stateless elicitation dialog */}
       <ToolExecutor
+        key={selectedTool ? `${selectedTool.sessionId}:${selectedTool.toolName}` : "none"}
         selectedTool={selectedTool}
         onClose={() => {
           setSelectedTool(null);
           setToolResult(null);
+          setElicitationError(undefined);
         }}
         onExecute={executeToolWrapper}
         isExecuting={isExecuting}
         toolResult={toolResult}
+        elicitationError={elicitationError}
       />
     </aside>
   );

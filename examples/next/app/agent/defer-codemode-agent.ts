@@ -7,7 +7,7 @@ import {
 import { experimental_codeModeTool } from "@ai-sdk/code-mode";
 import { McpManager } from "@mcp-ts/client";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
-import { createDeepSeek } from "@ai-sdk/deepseek";
+import { getModelConfig, hasInputRequiredToolResult } from "./model";
 
 // ----------------------------------------------------------------------
 // 1. Agent Instructions
@@ -24,7 +24,14 @@ const mcpManagerCache = new Map<string, McpManager>();
 function getMcpManager(userId: string): McpManager {
   let manager = mcpManagerCache.get(userId);
   if (!manager) {
-    manager = new McpManager(userId);
+    manager = new McpManager(userId, {
+      client: {
+        capabilities: {
+          elicitation: { form: {}, url: {} },
+        },
+        inputRequired: { autoFulfill: false },
+      },
+    });
     mcpManagerCache.set(userId, manager);
   }
   return manager;
@@ -47,6 +54,7 @@ export async function createDeferCodeModeAgent(
   // 1. Fetch MCP tools with native deferLoading (zero initial prompt tokens)
   const mcpTools = await AIAdapter.getTools(manager, {
     deferLoading: true,
+    allowInputRequired: true,
     needsApproval: (tool) => (tool.annotations as any)?.destructiveHint === true,
   });
 
@@ -57,15 +65,11 @@ export async function createDeferCodeModeAgent(
     codemode_run: experimental_codeModeTool({ toolDiscovery: "conversation" }),
   };
 
-  const model = createDeepSeek({
-    apiKey: process.env.DEEPSEEK_API_KEY || "dummy-key",
-  })("deepseek-chat");
-
   return new ToolLoopAgent({
-    model,
+    model: getModelConfig(),
     instructions: INSTRUCTIONS,
     tools: tools as any,
-    stopWhen: stepCountIs(20),
+    stopWhen: [stepCountIs(20), hasInputRequiredToolResult],
   });
 }
 

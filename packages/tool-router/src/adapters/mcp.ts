@@ -3,7 +3,11 @@ import type { ToolDefinition, ToolServer } from "../types.js";
 export interface ToolClient {
   listTools(): Promise<{ tools: ToolDefinition[] }>;
   callTool?:
-    | ((name: string, args: Record<string, unknown>) => Promise<unknown>)
+    | ((
+        name: string,
+        args: Record<string, unknown>,
+        options?: Record<string, unknown>
+      ) => Promise<unknown>)
     | ((request: {
         name: string;
         args: Record<string, unknown>;
@@ -28,9 +32,9 @@ export function mcpServer(id: string, client: ToolClient, name?: string): ToolSe
     id,
     name: name ?? client.session?.serverName ?? client.session?.serverId ?? id,
     listTools: () => client.listTools(),
-    callTool: async (toolName, args) => {
+    callTool: async (toolName, args, options) => {
       if (client.callTool) {
-        return callClientTool(client, client.callTool, toolName, args);
+        return callClientTool(client, client.callTool, toolName, args, options);
       }
 
       if (!client.tools) {
@@ -58,13 +62,18 @@ function callClientTool(
   callTool: NonNullable<ToolClient["callTool"]>,
   name: string,
   args: Record<string, unknown>,
+  options?: Record<string, unknown>,
 ): Promise<unknown> {
   if (callTool.length >= 2) {
-    return (callTool as (this: ToolClient, name: string, args: Record<string, unknown>) => Promise<unknown>).call(
-      client,
-      name,
-      args
-    );
+    const fn = callTool as (
+      this: ToolClient,
+      name: string,
+      args: Record<string, unknown>,
+      options?: Record<string, unknown>,
+    ) => Promise<unknown>;
+    return options !== undefined
+      ? fn.call(client, name, args, options)
+      : fn.call(client, name, args);
   }
 
   return (callTool as (this: ToolClient, request: {
@@ -73,7 +82,8 @@ function callClientTool(
     options?: unknown;
   }) => Promise<unknown>).call(client, {
     name,
-    args
+    args,
+    ...(options !== undefined ? { options } : {}),
   });
 }
 

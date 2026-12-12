@@ -27,7 +27,7 @@ app.use(
   cors({
     origin: "*",
     allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "MCP-Session-Id", "x-webhook-secret"],
+    allowHeaders: ["Content-Type", "Authorization", "MCP-Session-Id", "MCP-Protocol-Version", "x-webhook-secret"],
     exposeHeaders: ["Content-Type", "MCP-Session-Id", "mcp-session-id"],
   })
 );

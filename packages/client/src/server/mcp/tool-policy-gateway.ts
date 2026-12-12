@@ -1,5 +1,5 @@
-import type { Tool, ListToolsResult, CallToolResult } from "@modelcontextprotocol/client";
-import type { ToolClient, SessionInfo } from '../../shared/types.js';
+import type { Tool, ListToolsResult, CallToolResult, InputRequiredResult } from "@modelcontextprotocol/client";
+import type { ToolClient, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
 import { sessions } from '../storage/index.js';
 import type { Session } from '../storage/types.js';
 import { assertToolAllowed, filterToolsByPolicy } from '../storage/tool-policy.js';
@@ -12,7 +12,7 @@ import { assertToolAllowed, filterToolsByPolicy } from '../storage/tool-policy.j
 type RawToolClient = ToolClient & {
     fetchTools(): Promise<Tool[]>;
     listTools(): Promise<{ tools: Tool[] }>;
-    callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+    callTool(name: string, args: Record<string, unknown>, options?: InputRequiredCallOptions): Promise<CallToolResult | InputRequiredResult>;
 };
 
 /**
@@ -81,10 +81,25 @@ export class ToolPolicyGateway implements ToolClient {
      * @throws {Error} When the tool is blocked by the session's policy.
      * @throws {Error} When the session does not exist in the store.
      */
-    async callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+    async callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+    async callTool(
+        name: string,
+        args: Record<string, unknown>,
+        options: InputRequiredCallOptions & { allowInputRequired?: false },
+    ): Promise<CallToolResult>;
+    async callTool(
+        name: string,
+        args: Record<string, unknown>,
+        options: InputRequiredCallOptions,
+    ): Promise<CallToolResult | InputRequiredResult>;
+    async callTool(
+        name: string,
+        args: Record<string, unknown>,
+        options?: InputRequiredCallOptions,
+    ): Promise<CallToolResult | InputRequiredResult> {
         const session = await this.getSession();
         this.assertAllowed(session, name);
-        return await this.client.callTool(name, args);
+        return await this.client.callTool(name, args, options);
     }
 
     /**

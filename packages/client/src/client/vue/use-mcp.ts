@@ -18,6 +18,7 @@ import type {
     ListPromptsResult,
     ListResourcesResult,
     SessionInfo,
+    InputRequiredCallOptions,
 } from '../../shared/types';
 
 export interface UseMcpOptions {
@@ -188,7 +189,8 @@ export interface McpClient {
     callTool: (
         sessionId: string,
         toolName: string,
-        toolArgs: Record<string, unknown>
+        toolArgs: Record<string, unknown>,
+        options?: InputRequiredCallOptions
     ) => Promise<unknown>;
 
     /**
@@ -204,7 +206,12 @@ export interface McpClient {
     /**
      * Get a specific prompt with arguments
      */
-    getPrompt: (sessionId: string, name: string, args?: Record<string, string>) => Promise<unknown>;
+    getPrompt: (
+        sessionId: string,
+        name: string,
+        args?: Record<string, string>,
+        options?: InputRequiredCallOptions
+    ) => Promise<unknown>;
 
     /**
      * List available resources for a session
@@ -214,7 +221,11 @@ export interface McpClient {
     /**
      * Read a specific resource
      */
-    readResource: (sessionId: string, uri: string) => Promise<unknown>;
+    readResource: (
+        sessionId: string,
+        uri: string,
+        options?: InputRequiredCallOptions
+    ) => Promise<unknown>;
 
     /**
      * Access the underlying SSEClient instance (for advanced usage like AppHost)
@@ -581,13 +592,14 @@ export function useMcp(options: UseMcpOptions): McpClient {
     const callTool = async (
         sessionId: string,
         toolName: string,
-        toolArgs: Record<string, unknown>
+        toolArgs: Record<string, unknown>,
+        options?: InputRequiredCallOptions
     ): Promise<unknown> => {
         if (!clientRef.value) {
             throw new Error('SSE client not initialized');
         }
 
-        return await clientRef.value.callTool(sessionId, toolName, toolArgs);
+        return await clientRef.value.callTool(sessionId, toolName, toolArgs, options);
     };
 
     /**
@@ -615,12 +627,17 @@ export function useMcp(options: UseMcpOptions): McpClient {
     /**
      * Get a specific prompt
      */
-    const getPrompt = async (sessionId: string, name: string, args?: Record<string, string>): Promise<unknown> => {
+    const getPrompt = async (
+        sessionId: string,
+        name: string,
+        args?: Record<string, string>,
+        options?: InputRequiredCallOptions
+    ): Promise<unknown> => {
         if (!clientRef.value) {
             throw new Error('SSE client not initialized');
         }
 
-        return await clientRef.value.getPrompt(sessionId, name, args);
+        return await clientRef.value.getPrompt(sessionId, name, args, options);
     };
 
     /**
@@ -637,12 +654,16 @@ export function useMcp(options: UseMcpOptions): McpClient {
     /**
      * Read a specific resource
      */
-    const readResource = async (sessionId: string, uri: string): Promise<unknown> => {
+    const readResource = async (
+        sessionId: string,
+        uri: string,
+        options?: InputRequiredCallOptions
+    ): Promise<unknown> => {
         if (!clientRef.value) {
             throw new Error('SSE client not initialized');
         }
 
-        return await clientRef.value.readResource(sessionId, uri);
+        return await clientRef.value.readResource(sessionId, uri, options);
     };
 
     // Utility functions

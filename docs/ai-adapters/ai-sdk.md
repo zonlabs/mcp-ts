@@ -39,5 +39,8 @@ The `AIAdapter` constructor accepts the following options:
 
 - `prefix`: (Optional) String prefix for all tool names.
 - `toolRouter`: (Optional) A `ToolRouter` instance for dynamic tool discovery.
+- `deferLoading`: (Optional) Boolean marking tools with `deferLoading: true` for dynamic AI SDK tool search.
+- `needsApproval`: (Optional) `(tool, args) => boolean | Promise<boolean>` callback overriding default `destructiveHint` approval checks.
+- `allowInputRequired`: (Optional) Boolean forwarding `{ allowInputRequired: true }` to `callTool` and `ToolRouter.callTool` so stateless `2026-07-28` `input_required` results are returned intact (with `_meta: { sessionId, serverId, toolName }`) instead of throwing. Default: `false`.
 
-See the [AIAdapter API Reference](/reference/server#adapters) for more details.
+See the [Server-Side API Reference](/reference/server) for more details.

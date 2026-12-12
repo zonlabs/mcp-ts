@@ -45,6 +45,36 @@ export {
   type StorageOAuthClientProviderOptions,
   type DpopProviderOption,
 } from './mcp/storage-oauth-provider.js';
+export {
+  AuthorizationTurns,
+  type TransportFetch,
+} from './mcp/authorization-turns.js';
+export {
+  MAX_AUTHORIZATION_ROUNDS,
+  AUTHORIZATION_ROUNDS_WINDOW_MS,
+  requestedScope,
+  stateOfAuthUrl,
+  startAuthorizationRound,
+  completeAuthorizationRound,
+  parseAuthorizationRounds,
+  authorizationExhaustedMessage,
+  type AuthorizationRounds,
+  type ScopeAuthorizationRounds,
+  type AuthorizationRoundDecision,
+} from './mcp/authorization-rounds.js';
+export {
+  DEFAULT_MAX_URL_LENGTH,
+  DEFAULT_MCP_URL_POLICY,
+  validateUrl,
+  validateRedirect,
+  validateUrlPolicy,
+  assertAllowedUrl,
+  fetchWithinUrlPolicy,
+  isPrivateOrLocalHost,
+  type UrlPolicy,
+  type UrlPolicyViolation,
+  type UrlValidation,
+} from './mcp/url-policy.js';
 import type { SessionStore } from './storage/types.js';
 import { sessions } from './storage/index.js';
 import {
@@ -71,6 +101,8 @@ export interface ClientOptions {
   scopeForRefresh?: McpServersResourceOptions['scopeForRefresh'];
   /** Opt-in DPoP session or factory for sender-constrained tokens. */
   dpop?: McpServersResourceOptions['dpop'];
+  /** Outbound URL / SSRF policy enforced on server URLs, OAuth discovery, and redirect hops. */
+  urlPolicy?: McpServersResourceOptions['urlPolicy'];
 }
 
 /**
@@ -88,6 +120,7 @@ export class Client {
       logger: options.logger,
       scopeForRefresh: options.scopeForRefresh,
       dpop: options.dpop,
+      urlPolicy: options.urlPolicy,
     });
   }
 }
@@ -130,6 +163,7 @@ export { encryptObject, decryptObject } from './storage/crypto.js';
 
 /** Re-export shared types & helpers */
 export { createObservabilityLogger } from '../shared/events.js';
+export { isInputRequiredResult } from '../shared/types.js';
 
 export type {
   McpConnectionEvent,
@@ -153,6 +187,7 @@ export type {
   ListToolsResponse,
   CallToolRequest,
   CallToolResponse,
+  InputRequiredCallOptions,
 } from '../shared/types.js';
 
 export type {
@@ -169,6 +204,9 @@ export {
   AuthorizationServerMismatchError,
   InsufficientScopeError,
   IssuerMismatchError,
+  UrlElicitationRequiredError,
+  withInputRequired,
+  getSupportedElicitationModes,
 } from '@modelcontextprotocol/client';
 
 export {
@@ -196,6 +234,13 @@ export type {
   ClientExtensionContext,
   DpopKeyPair,
   DpopAlg,
+  InputRequiredResult,
+  InputRequests,
+  InputResponses,
+  InputRequest,
+  InputResponse,
+  ElicitRequest,
+  ElicitResult,
 } from '@modelcontextprotocol/client';
 
 export type {

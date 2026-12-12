@@ -95,6 +95,7 @@ serverOptions: {
   },
   transport: {
     type: 'streamable-http',
+    sessionId: 'mcp_session_123',
     protocolVersion: '2026-07-28',
     redirectPolicy: 'same-origin',
   },
@@ -163,17 +164,58 @@ await mcp.connect({
 
 `transportType` is no longer part of the server connection API.
 
-### Redirect Policy
+### Redirect Policy & SSRF Protection (`urlPolicy`)
 
 SDK v2.3+ defaults `transport.redirectPolicy` to `'same-origin'` (blocking cross-origin 3xx redirects). Pass `transport: { type: 'streamable-http', redirectPolicy: 'follow' }` server-side when connecting to an endpoint behind a cross-origin redirect. Browser RPC handlers (`createNextMcpHandler`, `createSSEHandler`) reject `redirectPolicy: 'follow'` unless `allowCrossOriginRedirects: true` is explicitly set.
 
-## OAuth 2.1 Enterprise & DPoP Hooks
+Server-side connections (`McpClient`, `McpManager`, `McpServersResource` / `createClient`, `createSSEHandler`, `createNextMcpHandler`) also enforce an outbound `urlPolicy` on server URLs, OAuth metadata discovery, and redirect hops:
+
+- Defaults to `DEFAULT_MCP_URL_POLICY`, which blocks private, link-local, and cloud-metadata hosts while allowing loopback hosts (`allowLoopback: true`).
+- Pass a custom `UrlPolicy` (for example `{ allowPrivateHosts: true }`) or `urlPolicy: false` to opt out for internal deployments.
+- Helpers exported from `@mcp-ts/client`: `DEFAULT_MCP_URL_POLICY`, `validateUrl`, `validateRedirect`, `validateUrlPolicy`, `assertAllowedUrl`, `fetchWithinUrlPolicy`, and `isPrivateOrLocalHost`.
+
+### Streamable HTTP Session Resumption & Disconnect
+
+Streamable HTTP sessions persist `transport.sessionId` (`mcp-session-id`) under `serverOptions.transport.sessionId` so cold-start serverless invocations can resume an existing session instead of re-initializing from scratch.
+
+- `await client.disconnect()` defaults to `{ terminateSession: true }` and issues a best-effort HTTP `DELETE` before closing.
+- Pass `await client.disconnect({ terminateSession: false })` in stateless request handlers when you want to close the local transport without terminating the remote server session.
+
+## Stateless `input_required` Elicitation (`2026-07-28`)
+
+`mcp-ts` supports the MCP `2026-07-28` stateless `input_required` flow across `McpClient`, `McpServersResource`, `SSEConnectionManager`, `SSEClient`, React/Vue `useMcp`, `ToolRouter`, and `AIAdapter`:
+
+```typescript
+import { isInputRequiredResult } from '@mcp-ts/client';
+
+const initial = await client.callTool('deploy_service', { service: 'billing' }, {
+  allowInputRequired: true,
+});
+
+if (isInputRequiredResult(initial)) {
+  // Render form or URL prompt from initial.inputRequests, then resume:
+  const resumed = await client.callTool('deploy_service', { service: 'billing' }, {
+    allowInputRequired: true,
+    requestState: initial.requestState,
+    inputResponses: {
+      environment: { action: 'accept', content: { region: 'us-east-1' } },
+    },
+  });
+}
+```
+
+- `InputRequiredCallOptions` (`allowInputRequired`, `inputResponses`, `requestState`) is accepted by `callTool`, `getPrompt`, and `readResource` on `McpClient`, `McpServersResource`, `SSEClient`, and `useMcp` (`@mcp-ts/client/react` and `@mcp-ts/client/vue`), and by `ToolRouter.callTool` (`@mcp-ts/client/shared` or `options` in `@mcp-ts/tool-router`).
+- With `new AIAdapter(client, { allowInputRequired: true })`, `InputRequiredResult` responses are returned to the model/UI intact instead of throwing, and annotated with `_meta: { sessionId, serverId, toolName }` so the UI can submit the follow-up turn to the originating server session.
+- SDK v2.5 elicitation utilities are re-exported from `@mcp-ts/client`: `isInputRequiredResult`, `withInputRequired`, `getSupportedElicitationModes`, and `UrlElicitationRequiredError`.
+
+## OAuth 2.1 Enterprise, Loop Protection & DPoP Hooks
 
 `McpClient`, `McpManager`, `McpServersResource`, `ClientMetadata`, and `StorageOAuthClientProvider` support opt-in OAuth hooks from SDK v2.1–v2.5:
 
 - **`skipOfflineAccessConsentPrompt: true`** (persisted): Omits `prompt=consent` when requesting `offline_access` (unblocks Microsoft Entra ID `AADSTS90095`).
 - **`scopeForRefresh(tokens)`** (runtime-only): Sends an explicit `scope` on token refresh requests (unblocks Microsoft Entra ID `AADSTS90009`).
 - **`dpop`** (runtime-only): Accepts a `DpopSession` or factory function for RFC 9449 / SEP-1932 sender-constrained tokens.
+- **`maxAuthorizationRounds` / `resetAuthorizationRounds`**: Bounds repeated OAuth/step-up authorization rounds per scope set (default `3` within the sliding window `AUTHORIZATION_ROUNDS_WINDOW_MS`) via `AuthorizationTurns` and persisted `serverOptions.authorizationRounds`, failing fast instead of looping indefinitely.
 
 ## Skills over MCP (SEP-2640)
 
@@ -188,5 +230,5 @@ const dir = await client.readSkillDirectory('skill://demo/');
 ## Remaining Caller-Owned Areas
 
 - Custom `responseCacheStore`, `logger`, `extensions`, `scopeForRefresh`, and `dpop` instances are runtime-only and caller-owned.
-- `inputRequired` can be passed to the SDK, but `mcp-ts` does not yet provide a first-class browser UX for multi-round input prompts.
+- `mcp-ts` handles `inputRequired` / stateless `input_required` protocol transport and result routing; host applications own rendering interactive form or URL prompts for `InputRequiredResult`.
 - Existing SQL installs must apply the v2 server options migration before `serverOptions` can be stored.

@@ -26,7 +26,7 @@
  * @packageDocumentation
  */
 import type { Tool } from "@modelcontextprotocol/client";
-import type { ToolClient, ToolClientProvider } from './types.js';
+import type { InputRequiredCallOptions, ToolClient, ToolClientProvider } from './types.js';
 import {
   ToolIndex,
   type IndexedTool,
@@ -266,7 +266,8 @@ export class ToolRouter {
   async callTool(
     toolName: string,
     args: Record<string, unknown>,
-    namespace?: string
+    namespace?: string,
+    options?: InputRequiredCallOptions
   ): Promise<any> {
     await this.ensureInitialized();
 
@@ -290,7 +291,9 @@ export class ToolRouter {
       throw new Error(`No connected client found for tool "${toolName}"`);
     }
 
-    return await targetClient.callTool(toolName, args);
+    return options
+      ? await targetClient.callTool(toolName, args, options)
+      : await targetClient.callTool(toolName, args);
   }
 
   // -----------------------------------------------------------------------

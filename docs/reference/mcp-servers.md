@@ -14,6 +14,7 @@ import { client, createClient, SqliteStorage, RedisStorageBackend } from '@mcp-t
 const servers = await client.mcpServers.find({ userId: 'user_123' });
 
 // Or instantiate with an actual storage backend (SQLite, Redis, Supabase, Neon, File, Memory)
+// and optional outbound URL / SSRF policy (`urlPolicy`)
 const appClient = createClient({
   storage: new SqliteStorage({ path: './mcp-servers.db' }),
 });
@@ -445,7 +446,19 @@ const result = await client.mcpServers.callTool({
   Arguments object passed to the tool schema.
 </ResponseField>
 
-**Returns:** `Promise<CallToolResult>`
+<ResponseField name="allowInputRequired" type="boolean">
+  Opt into stateless 2026-07-28 `input_required` responses instead of throwing.
+</ResponseField>
+
+<ResponseField name="requestState" type="string">
+  Opaque state token echoed from a prior `InputRequiredResult.requestState`.
+</ResponseField>
+
+<ResponseField name="inputResponses" type="InputResponses">
+  User elicitation responses mapped by request ID when resuming an `input_required` call.
+</ResponseField>
+
+**Returns:** `Promise<CallToolResult | InputRequiredResult>`
 
 ---
 
@@ -505,7 +518,19 @@ const result = await client.mcpServers.getPrompt({
   Optional string arguments for the prompt template.
 </ResponseField>
 
-**Returns:** `Promise<GetPromptResult>`
+<ResponseField name="allowInputRequired" type="boolean">
+  Opt into stateless 2026-07-28 `input_required` responses instead of throwing.
+</ResponseField>
+
+<ResponseField name="requestState" type="string">
+  Opaque state token echoed from a prior `InputRequiredResult.requestState`.
+</ResponseField>
+
+<ResponseField name="inputResponses" type="InputResponses">
+  User elicitation responses mapped by request ID when resuming an `input_required` call.
+</ResponseField>
+
+**Returns:** `Promise<GetPromptResult | InputRequiredResult>`
 
 ---
 
@@ -560,7 +585,19 @@ const result = await client.mcpServers.readResource({
   The URI of the resource to read.
 </ResponseField>
 
-**Returns:** `Promise<ReadResourceResult>`
+<ResponseField name="allowInputRequired" type="boolean">
+  Opt into stateless 2026-07-28 `input_required` responses instead of throwing.
+</ResponseField>
+
+<ResponseField name="requestState" type="string">
+  Opaque state token echoed from a prior `InputRequiredResult.requestState`.
+</ResponseField>
+
+<ResponseField name="inputResponses" type="InputResponses">
+  User elicitation responses mapped by request ID when resuming an `input_required` call.
+</ResponseField>
+
+**Returns:** `Promise<ReadResourceResult | InputRequiredResult>`
 
 ---
 

@@ -15,10 +15,11 @@
 
 import type { OAuthClientProvider, SdkLogger, StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { McpConnectionEvent, McpObservabilityEvent } from '../../shared/events.js';
-import type {
-  McpRpcRequest,
-  McpRpcResponse,
-  ConnectParams,
+import {
+  validateInputRequiredOptions,
+  type McpRpcRequest,
+  type McpRpcResponse,
+  type ConnectParams,
   DisconnectParams,
   ReconnectParams,
   SessionParams,
@@ -44,6 +45,8 @@ import type {
   SerializedSkillFile,
   ReadSkillDirectoryRpcResult,
   CallToolResult,
+  InputRequiredCallOptions,
+  InputRequiredResult,
   SetToolPolicyParams,
   SetToolPolicyResult,
   GetToolPolicyParams,
@@ -64,6 +67,7 @@ import {
 } from '../storage/tool-policy.js';
 import { createToolPolicyGateway } from '../mcp/tool-policy-gateway.js';
 import { runWithCodeVerifierState, type DpopProviderOption } from '../mcp/storage-oauth-provider.js';
+import { validateUrlPolicy, type UrlPolicy } from '../mcp/url-policy.js';
 
 // ---------------------------------------------------------------------------
 // Public Types
@@ -118,6 +122,13 @@ export interface SSEHandlerOptions {
    * by `clientDefaults.logger` or `getClientMetadata().logger`.
    */
   logger?: SdkLogger;
+
+  /**
+   * Outbound URL / SSRF policy enforced on MCP server URLs and redirect hops.
+   * Defaults to blocking private/internal/metadata hosts while allowing loopback.
+   * Pass a custom `UrlPolicy` or `false` to disable.
+   */
+  urlPolicy?: UrlPolicy | false;
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +256,9 @@ export class SSEConnectionManager {
       event: McpConnectionEvent | McpObservabilityEvent | McpRpcResponse,
     ) => void,
   ) {
+    if (options.urlPolicy && typeof options.urlPolicy === 'object') {
+      validateUrlPolicy(options.urlPolicy);
+    }
     this.userId = options.userId;
     this.observedStore = withDbObservability(sessions, (event) => this.sendEvent(event));
     this.startHeartbeat();
@@ -322,12 +336,12 @@ export class SSEConnectionManager {
    * Disconnects are issued in parallel across all sessions. After calling
    * this method the manager instance should be discarded.
    */
-  async dispose(): Promise<void> {
+  async dispose(options?: { terminateSession?: boolean }): Promise<void> {
     this.active = false;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
 
     await Promise.all(
-      Array.from(this.clients.values()).map((c) => c.disconnect()),
+      Array.from(this.clients.values()).map((c) => c.disconnect(options)),
     );
 
     this.clients.clear();
@@ -501,6 +515,7 @@ export class SSEConnectionManager {
       headers,
       clientInformation,
       sessionStore: this.observedStore,
+      urlPolicy:    this.options.urlPolicy,
       metadata:     params.metadata,
       ...metadata,
       ...(params.clientMetadataUrl ? { clientMetadataUrl: params.clientMetadataUrl } : {}),
@@ -542,9 +557,16 @@ export class SSEConnectionManager {
         }
       : undefined;
 
-    const mergedTransport = validatedTransport || existing?.serverOptions?.transport
+    const existingTransportWithoutSession = existing?.serverOptions?.transport
+      ? (() => {
+          const { sessionId: _terminated, ...rest } = existing.serverOptions!.transport!;
+          return rest;
+        })()
+      : undefined;
+
+    const mergedTransport = validatedTransport || existingTransportWithoutSession
       ? {
-          ...existing?.serverOptions?.transport,
+          ...existingTransportWithoutSession,
           ...validatedTransport,
         }
       : undefined;
@@ -562,6 +584,7 @@ export class SSEConnectionManager {
       hasSession:   Boolean(existing),
       sessionStatus: existing?.status,
       serverOptions: existing?.serverOptions ?? undefined,
+      resetAuthorizationRounds: true,
       discoverResult: existing?.serverOptions?.discoverResult ?? undefined,
       priorDiscovery: existing?.serverOptions?.priorDiscovery ?? undefined,
       clientInformation:
@@ -570,6 +593,7 @@ export class SSEConnectionManager {
         (existing?.clientId ? { client_id: existing.clientId } : undefined),
       cachedCredentials: existing ? { tokens: existing.tokens ?? undefined } : undefined,
       sessionStore: this.observedStore,
+      urlPolicy:    this.options.urlPolicy,
       metadata:     params.metadata ?? existing?.metadata,
       client: mergeMcpSdkClientOptions(existing?.serverOptions?.client, metadata.client),
       ...(existing?.serverOptions?.clientMetadataUrl ? { clientMetadataUrl: existing.serverOptions.clientMetadataUrl } : {}),
@@ -736,6 +760,16 @@ export class SSEConnectionManager {
   // Tool Execution
   // -----------------------------------------------------------------------
 
+  private extractInputRequiredOptions(
+    params: InputRequiredCallOptions,
+  ): InputRequiredCallOptions | undefined {
+    return validateInputRequiredOptions({
+      allowInputRequired: params.allowInputRequired,
+      inputResponses: params.inputResponses,
+      requestState: params.requestState,
+    });
+  }
+
   /**
    * Proxies a tool invocation to the remote MCP server.
    *
@@ -743,11 +777,13 @@ export class SSEConnectionManager {
    * through the tool-policy gateway, and injects `sessionId` into the result
    * metadata so the client can route the response without scanning all sessions.
    */
-  private async callTool(params: CallToolParams): Promise<CallToolResult> {
+  private async callTool(params: CallToolParams): Promise<CallToolResult | InputRequiredResult> {
     const client = await this.getOrCreateClient(params.sessionId);
-    const result = await createToolPolicyGateway(
-      this.userId, params.sessionId, client,
-    ).callTool(params.toolName, params.toolArgs);
+    const inputOptions = this.extractInputRequiredOptions(params);
+    const gateway = createToolPolicyGateway(this.userId, params.sessionId, client);
+    const result = inputOptions
+      ? await gateway.callTool(params.toolName, params.toolArgs, inputOptions)
+      : await gateway.callTool(params.toolName, params.toolArgs);
 
     return { ...result, _meta: { ...(result._meta ?? {}), sessionId: params.sessionId } };
   }
@@ -766,7 +802,10 @@ export class SSEConnectionManager {
   /** Retrieves a specific prompt by name with optional arguments. */
   private async getPrompt(params: GetPromptParams): Promise<unknown> {
     const client = await this.getOrCreateClient(params.sessionId);
-    return client.getPrompt(params.name, params.args);
+    const inputOptions = this.extractInputRequiredOptions(params);
+    return inputOptions
+      ? client.getPrompt(params.name, params.args, inputOptions)
+      : client.getPrompt(params.name, params.args);
   }
 
   // -----------------------------------------------------------------------
@@ -790,7 +829,10 @@ export class SSEConnectionManager {
   /** Reads a specific resource identified by URI. */
   private async readResource(params: ReadResourceParams): Promise<unknown> {
     const client = await this.getOrCreateClient(params.sessionId);
-    return client.readResource(params.uri);
+    const inputOptions = this.extractInputRequiredOptions(params);
+    return inputOptions
+      ? client.readResource(params.uri, inputOptions)
+      : client.readResource(params.uri);
   }
 
   // -----------------------------------------------------------------------
@@ -948,6 +990,7 @@ export class SSEConnectionManager {
         ? { skipOfflineAccessConsentPrompt: session.serverOptions.skipOfflineAccessConsentPrompt }
         : {}),
       sessionStore:  this.observedStore,
+      urlPolicy:     this.options.urlPolicy,
       metadata:      session.metadata,
       client: mergeMcpSdkClientOptions(session.serverOptions?.client, metadata?.client),
     });

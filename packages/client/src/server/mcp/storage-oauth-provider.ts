@@ -26,6 +26,7 @@ import {
     STATE_EXPIRATION_MS,
 } from '../../shared/constants.js';
 import { formatOAuthState, parseOAuthState } from '../../shared/utils.js';
+import { stateOfAuthUrl } from './authorization-rounds.js';
 
 /**
  * Context stored in AsyncLocalStorage for callback-time code verifier resolution.
@@ -84,6 +85,10 @@ export interface AgentsOAuthProvider extends OAuthClientProvider {
     ): Promise<{ valid: boolean; serverId?: string; error?: string }>;
     consumeState(state: string): Promise<void>;
     deleteCodeVerifier(): Promise<void>;
+    retire?(): void;
+    revive?(): void;
+    isAuthUrlSpent?(authUrl?: string): boolean;
+    readonly clientMetadataDocument?: (OAuthClientMetadata & { client_id: string }) | undefined;
 }
 
 export type DpopProviderOption =
@@ -143,6 +148,9 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
     private _cachedCodeVerifier: string | undefined;
     private _hasCodeVerifier = false;
     private _cachedTokens: OAuthTokens | null | undefined;
+    private _retired = false;
+    private _hasPendingState = false;
+    private _spentState: string | undefined;
     private onRedirectCallback?: (url: string) => void;
 
     /**
@@ -198,6 +206,48 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
         return this._clientMetadataUrl;
     }
 
+    /**
+     * Ready-to-serve Client ID Metadata Document (CIMD) payload combining
+     * `client_id: clientMetadataUrl` with `clientMetadata`.
+     * Returns `undefined` when `clientMetadataUrl` is not configured.
+     */
+    get clientMetadataDocument(): (OAuthClientMetadata & { client_id: string }) | undefined {
+        if (!this._clientMetadataUrl) return undefined;
+        return {
+            client_id: this._clientMetadataUrl,
+            ...this.clientMetadata,
+        };
+    }
+
+    /** Whether this provider has been retired (its writes to storage are suppressed). */
+    get isRetired(): boolean {
+        return this._retired;
+    }
+
+    /**
+     * Retires this provider so any late/in-flight background refresh or discovery
+     * write from a replaced or disconnected client cannot clobber a newer connection's
+     * persisted credentials.
+     */
+    retire(): void {
+        this._retired = true;
+    }
+
+    /** Re-enables storage writes if a retired provider is intentionally reused. */
+    revive(): void {
+        this._retired = false;
+    }
+
+    /**
+     * Returns `true` if `authUrl` carries an OAuth `state` parameter that was
+     * already redeemed via {@link consumeState}. Prevents re-showing a dead link
+     * if a server keeps returning 401 right after callback completion.
+     */
+    isAuthUrlSpent(authUrl: string | undefined = this._authUrl): boolean {
+        if (!authUrl || !this._spentState) return false;
+        return stateOfAuthUrl(authUrl) === this._spentState;
+    }
+
     get sdkLogger(): SdkLogger | undefined {
         return this._sdkLogger;
     }
@@ -233,6 +283,7 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
      * @throws Error if session doesn't exist (session must be created by controller layer)
      */
     private async patchCredentials(data: Partial<SessionCredentials>): Promise<void> {
+        if (this._retired) return;
         await this._store.patchCredentials(this.userId, this.sessionId, data);
     }
 
@@ -279,6 +330,7 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
         clientInformation: StoredOAuthClientInformation,
         _context?: OAuthClientInformationContext
     ): Promise<void> {
+        if (this._retired) return;
         await this.patchCredentials({
             clientInformation,
             clientId: clientInformation.client_id
@@ -288,7 +340,8 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
     }
 
     /**
-     * Stores OAuth tokens and clears transient discovery state.
+     * Stores OAuth tokens and clears transient discovery state when no interactive
+     * authorization link is still awaiting its callback.
      * Discovery is needed across the browser redirect, but once token issuance succeeds
      * it must not pin later re-authorization to this AS so a subsequent 401 can re-read PRM.
      */
@@ -296,8 +349,23 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
         tokens: StoredOAuthTokens,
         _context?: OAuthClientInformationContext
     ): Promise<void> {
-        // Clear transient discovery state once tokens are saved so subsequent 401s re-read PRM
-        await this.patchCredentials({ tokens, discoveryState: null });
+        if (this._retired) return;
+        let hasPendingLink = this._hasPendingState;
+        if (!hasPendingLink) {
+            // Serverless / multi-instance check: do not wipe discoveryState if another
+            // instance currently has an unexpired interactive OAuth flow in flight.
+            const existing = await this.getCredentials();
+            hasPendingLink = Boolean(
+                existing.oauthState &&
+                Date.now() - existing.oauthState.createdAt <= STATE_EXPIRATION_MS
+            );
+        }
+        if (hasPendingLink) {
+            await this.patchCredentials({ tokens });
+        } else {
+            // Clear transient discovery state once tokens are saved so subsequent 401s re-read PRM
+            await this.patchCredentials({ tokens, discoveryState: null });
+        }
         this._cachedTokens = tokens;
     }
 
@@ -313,6 +381,7 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
      * Stores OAuth discovery state
      */
     async saveDiscoveryState(discoveryState: OAuthDiscoveryState): Promise<void> {
+        if (this._retired) return;
         await this.patchCredentials({ discoveryState });
     }
 
@@ -323,17 +392,24 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
     async state(): Promise<string> {
         this._cachedCodeVerifier = undefined;
         this._hasCodeVerifier = false;
+        this._spentState = undefined;
         const nonce = nanoid(32);
+        const formatted = formatOAuthState(nonce, this.sessionId);
+        if (this._retired) {
+            return formatted;
+        }
+        this._hasPendingState = true;
         await this.patchCredentials({
             oauthState: {
                 nonce,
                 sessionId: this.sessionId,
                 serverId: this.serverId,
                 createdAt: Date.now(),
+                ...(this._clientId ? { clientId: this._clientId } : {}),
             },
             codeVerifier: null,
         });
-        return formatOAuthState(nonce, this.sessionId);
+        return formatted;
     }
 
     async checkState(state: string): Promise<{ valid: boolean; serverId?: string; error?: string }> {
@@ -365,6 +441,11 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
             return { valid: false, error: "OAuth state mismatch" };
         }
 
+        const currentClientId = this._clientId ?? data.clientId ?? data.clientInformation?.client_id;
+        if (oauthState.clientId && currentClientId && oauthState.clientId !== currentClientId) {
+            return { valid: false, error: "OAuth client mismatch" };
+        }
+
         if (Date.now() - oauthState.createdAt > STATE_EXPIRATION_MS) {
             return { valid: false, error: "OAuth state expired" };
         }
@@ -378,10 +459,13 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
             throw new Error(result.error || "Invalid OAuth state");
         }
 
+        this._hasPendingState = false;
+        this._spentState = state;
         await this.patchCredentials({ oauthState: null });
     }
 
     async redirectToAuthorization(authUrl: URL): Promise<void> {
+        if (this._retired) return;
         this._authUrl = authUrl.toString();
 
         // Extract PKCE parameters from auth URL and persist verifier
@@ -409,13 +493,20 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
     async invalidateCredentials(
         scope: "all" | "client" | "tokens" | "verifier" | "discovery"
     ): Promise<void> {
+        if (this._retired) return;
         if (scope === "all") {
             this._cachedTokens = undefined;
+            this._cachedClientInformation = undefined;
+            this._clientId = undefined;
+            this._hasPendingState = false;
+            this._spentState = undefined;
             await this._store.delete(this.userId, this.sessionId);
         } else {
             const updates: Partial<SessionCredentials> = {};
 
             if (scope === "client") {
+                this._cachedClientInformation = undefined;
+                this._clientId = undefined;
                 updates.clientInformation = null;
                 updates.clientId = null;
             } else if (scope === "tokens") {
@@ -465,6 +556,7 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
     async deleteCodeVerifier(): Promise<void> {
         this._cachedCodeVerifier = undefined;
         this._hasCodeVerifier = false;
+        if (this._retired) return;
         await this.patchCredentials({
             codeVerifier: null,
         });

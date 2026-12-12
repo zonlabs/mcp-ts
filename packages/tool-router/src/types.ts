@@ -20,7 +20,11 @@ export interface ToolServer {
   id: string;
   name?: string;
   listTools(): Promise<{ tools: ToolDefinition[] }>;
-  callTool(name: string, args: Record<string, unknown>): Promise<unknown>;
+  callTool(
+    name: string,
+    args: Record<string, unknown>,
+    options?: Record<string, unknown>
+  ): Promise<unknown>;
   refresh?(): Promise<void>;
 }
 
@@ -111,6 +115,7 @@ export interface ToolSchemaRequest {
 export interface ToolCallRequest {
   toolId: string;
   args?: Record<string, unknown>;
+  options?: Record<string, unknown>;
 }
 
 export interface ToolRouterMetaTool {

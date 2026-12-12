@@ -1,14 +1,36 @@
-import { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError as SDKUnauthorizedError, ProtocolError, ListToolsResult, CallToolRequest, CallToolResult, ListPromptsResult, GetPromptRequest, GetPromptResult, ListResourcesResult, ListResourceTemplatesResult, ReadResourceRequest, ReadResourceResult } from "@modelcontextprotocol/client";
-import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, StoredOAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, ClientOptions, ClientExtension, DiscoverResult, PriorDiscovery, ListChangedHandlers, McpSubscription, ProtocolEra, SdkLogger, RequestOptions, CacheableRequestOptions } from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError as SDKUnauthorizedError, ProtocolError, SdkHttpError, ListToolsResult, CallToolRequest, CallToolResult, ListPromptsResult, GetPromptRequest, GetPromptResult, ListResourcesResult, ListResourceTemplatesResult, ReadResourceRequest, ReadResourceResult } from "@modelcontextprotocol/client";
+import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, StoredOAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, ClientOptions, ClientExtension, DiscoverResult, PriorDiscovery, ListChangedHandlers, McpSubscription, ProtocolEra, SdkLogger, RequestOptions, CacheableRequestOptions, InputRequiredResult } from "@modelcontextprotocol/client";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import type { Skill, SkillListing, SkillFile, SkillCacheScope, DirectoryResource, SkillsClientOptions } from "@modelcontextprotocol/client/ext/skills";
 import { nanoid } from 'nanoid';
 import { StorageOAuthClientProvider, type AgentsOAuthProvider, type DpopProviderOption } from './storage-oauth-provider.js';
+import { AuthorizationTurns, type TransportFetch } from './authorization-turns.js';
+import {
+  type AuthorizationRounds,
+  authorizationExhaustedMessage,
+  completeAuthorizationRound,
+  parseAuthorizationRounds,
+  requestedScope,
+  startAuthorizationRound,
+  stateOfAuthUrl,
+} from './authorization-rounds.js';
+import {
+  DEFAULT_MCP_URL_POLICY,
+  type UrlPolicy,
+  assertAllowedUrl,
+  fetchWithinUrlPolicy,
+  validateUrlPolicy,
+} from './url-policy.js';
 import { isTransportNotImplemented } from './errors.js';
 import { Emitter, type McpConnectionEvent, type McpObservabilityEvent, type McpConnectionState } from '../../shared/events.js';
 import { UnauthorizedError } from '../../shared/errors.js';
 import { sessions } from '../storage/index.js';
-import type { SessionInfo } from '../../shared/types.js';
+import {
+  isInputRequiredResult,
+  validateInputRequiredOptions,
+  type InputRequiredCallOptions,
+  type SessionInfo,
+} from '../../shared/types.js';
 import type { Session, SessionStatus, SessionStore, StoredMcpSdkClientOptions, StoredMcpTransportOptions, StoredMcpServerOptions } from '../storage/types.js';
 import {
   MCP_CLIENT_NAME,
@@ -181,12 +203,12 @@ export interface MCPOAuthClientOptions {
    */
   sessionStore?: SessionStore;
   /**
-   * Custom OAuthClientProvider override (e.g. Cloudflare AgentMcpOAuthProvider or custom provider).
+   * Custom OAuthClientProvider override.
    */
   oauthProvider?: OAuthClientProvider;
   /** MCP SDK v2 client options forwarded to @modelcontextprotocol/client. */
   client?: McpSdkClientOptions;
-  /** Persisted Cloudflare-style server options loaded from session storage. */
+  /** Persisted server options (client, transport, and discovery metadata) loaded from session storage. */
   serverOptions?: StoredMcpServerOptions | null;
   /** Persisted server/discover result used for v2 restore optimization. */
   discoverResult?: DiscoverResult | null;
@@ -196,6 +218,23 @@ export interface MCPOAuthClientOptions {
    * verdicts because a stale legacy verdict will not re-probe if the server later upgrades to 2026-07-28.
    */
   priorDiscovery?: PriorDiscovery | null;
+  /**
+   * Outbound URL / SSRF policy enforced on the server URL and every redirect hop.
+   * Defaults to {@link DEFAULT_MCP_URL_POLICY} (blocks private/internal/metadata hosts, allows loopback).
+   * Pass a custom {@link UrlPolicy} (e.g. `{ allowPrivateHosts: true }`) or `false` to disable.
+   */
+  urlPolicy?: UrlPolicy | false;
+  /**
+   * Maximum completed OAuth / step-up authorization rounds allowed per scope set within
+   * the sliding window before failing to break infinite auth loops.
+   * @default 3
+   */
+  maxAuthorizationRounds?: number;
+  /**
+   * When `true`, clears any persisted `authorizationRounds` budget for this client
+   * (used on explicit user reconnect while preserving `serverOptions` as the diff baseline).
+   */
+  resetAuthorizationRounds?: boolean;
   /**
    * Arbitrary caller-supplied key-value pairs stored alongside the session.
    * The library stores this opaquely and never reads or interprets it.
@@ -239,6 +278,11 @@ export class McpClient {
   private _negotiatedProtocolVersion: string | undefined;
   private _protocolEra: ProtocolEra | undefined;
   private _discoverResult: DiscoverResult | undefined;
+  private _transportSessionId: string | undefined;
+  private _authorizationRounds: AuthorizationRounds | undefined;
+  private readonly _authorizationTurns = new AuthorizationTurns();
+  private _inConnect = false;
+  private _recoveryPromise: Promise<void> | null = null;
   private _restoredListSubscription: McpSubscription | undefined;
   private _persistedStatus: SessionStatus | undefined;
   private _store!: SessionStore;
@@ -270,11 +314,18 @@ export class McpClient {
    * @param options - Client configuration options
    */
   constructor(options: MCPOAuthClientOptions) {
+    if (options.urlPolicy && typeof options.urlPolicy === 'object') {
+      validateUrlPolicy(options.urlPolicy);
+    }
     this.config = {
       ...options,
       client: mergeMcpSdkClientOptions(options.serverOptions?.client, options.client),
     };
     this._persistedStatus = options.sessionStatus;
+    this._transportSessionId = options.transport?.sessionId ?? options.serverOptions?.transport?.sessionId;
+    this._authorizationRounds = options.resetAuthorizationRounds
+      ? undefined
+      : parseAuthorizationRounds(options.serverOptions?.authorizationRounds);
     this._store = options.sessionStore ?? sessions;
     if (options.oauthProvider) {
       this.oauthProvider = options.oauthProvider;
@@ -340,9 +391,60 @@ export class McpClient {
 
   private captureConnectionMetadata(): void {
     this._serverInfo = this.client.getServerVersion();
-    this._negotiatedProtocolVersion = this.client.getNegotiatedProtocolVersion();
+    this._negotiatedProtocolVersion =
+      this.client.getNegotiatedProtocolVersion() ??
+      (this.transport instanceof StreamableHTTPClientTransport ? this.transport.protocolVersion : undefined);
     this._protocolEra = this.client.getProtocolEra();
     this._discoverResult = this.client.getDiscoverResult();
+    if (this.transport instanceof StreamableHTTPClientTransport && this.transport.sessionId) {
+      this._transportSessionId = this.transport.sessionId;
+    }
+  }
+
+  private getEffectiveUrlPolicy(): UrlPolicy | undefined {
+    if (this.config.urlPolicy === false) return undefined;
+    return this.config.urlPolicy ?? DEFAULT_MCP_URL_POLICY;
+  }
+
+  private isResumedStreamableHttpSession(): boolean {
+    return (
+      this.transport instanceof StreamableHTTPClientTransport &&
+      typeof this.transport.sessionId === 'string' &&
+      this.transport.sessionId.length > 0
+    );
+  }
+
+  private isStaleSessionError(error: unknown, requireActiveSession = false): boolean {
+    if (error instanceof Error && error.message.includes('MCP_SESSION_EXPIRED')) {
+      return true;
+    }
+    if (error instanceof SdkHttpError && error.status === 404) {
+      return !requireActiveSession || this.isResumedStreamableHttpSession();
+    }
+    return false;
+  }
+
+  private clearPersistedTransportSession(): void {
+    this._transportSessionId = undefined;
+    this._discoverResult = undefined;
+    this.config.discoverResult = undefined;
+    if (this.config.transport && 'sessionId' in this.config.transport) {
+      const { sessionId: _dropped, ...rest } = this.config.transport;
+      this.config.transport = rest;
+    }
+    if (this.config.serverOptions) {
+      const nextTransport = this.config.serverOptions.transport
+        ? (() => {
+            const { sessionId: _dropped, ...rest } = this.config.serverOptions!.transport!;
+            return rest;
+          })()
+        : undefined;
+      this.config.serverOptions = {
+        ...this.config.serverOptions,
+        ...(nextTransport ? { transport: nextTransport } : {}),
+        discoverResult: undefined,
+      };
+    }
   }
 
   private getConfiguredTransportType(): TransportType {
@@ -352,26 +454,52 @@ export class McpClient {
   private getStoredServerOptions(): StoredMcpServerOptions {
     const redirectPolicy =
       this.config.transport?.redirectPolicy ?? this.config.serverOptions?.transport?.redirectPolicy;
+    const onInsufficientScope =
+      this.config.transport?.onInsufficientScope ?? this.config.serverOptions?.transport?.onInsufficientScope;
+    const maxStepUpRetries =
+      this.config.transport?.maxStepUpRetries ?? this.config.serverOptions?.transport?.maxStepUpRetries;
     const skipOfflineAccessConsentPrompt =
       this.config.skipOfflineAccessConsentPrompt ?? this.config.serverOptions?.skipOfflineAccessConsentPrompt;
-    const discoverResult = this._discoverResult ?? this.config.discoverResult ?? undefined;
+    const discoverResult =
+      this._discoverResult ?? this.config.discoverResult ?? this.config.serverOptions?.discoverResult ?? undefined;
+    const protocolVersion =
+      this._negotiatedProtocolVersion ??
+      this.config.transport?.protocolVersion ??
+      this.config.serverOptions?.transport?.protocolVersion;
+    const rawSessionId =
+      this._transportSessionId ??
+      this.config.transport?.sessionId ??
+      this.config.serverOptions?.transport?.sessionId;
+    // Persist transport.sessionId only when discoverResult is present (modern 2026-07-28 era).
+    // On legacy (pre-2026-07-28) Streamable HTTP servers, resuming a sessionId causes SDK v2.5
+    // Client.connect() to skip initialize(), leaving serverCapabilities empty so listTools() returns [].
+    const sessionId =
+      rawSessionId && protocolVersion && discoverResult
+        ? rawSessionId
+        : undefined;
     const rawPriorDiscovery = this.config.priorDiscovery ?? this.config.serverOptions?.priorDiscovery ?? undefined;
     // Never retain a stale legacy priorDiscovery after a successful modern discoverResult is captured.
     const priorDiscovery = this._discoverResult
       ? undefined
       : rawPriorDiscovery;
+    const baseTransport = { ...(this.config.transport ?? {}) };
+    delete baseTransport.sessionId;
     return {
       client: toStoredMcpSdkClientOptions(this.config.client),
       transport: {
-        ...(this.config.transport ?? {}),
+        ...baseTransport,
         type: this.getConfiguredTransportType(),
-        protocolVersion: this._negotiatedProtocolVersion ?? this.config.transport?.protocolVersion,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(protocolVersion !== undefined ? { protocolVersion } : {}),
         ...(redirectPolicy !== undefined ? { redirectPolicy } : {}),
+        ...(onInsufficientScope !== undefined ? { onInsufficientScope } : {}),
+        ...(maxStepUpRetries !== undefined ? { maxStepUpRetries } : {}),
       },
       discoverResult,
       ...(priorDiscovery !== undefined ? { priorDiscovery } : {}),
       clientMetadataUrl: this.config.clientMetadataUrl ?? this.config.serverOptions?.clientMetadataUrl ?? undefined,
       ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
+      ...(this._authorizationRounds !== undefined ? { authorizationRounds: this._authorizationRounds } : {}),
     };
   }
   private getConnectOptions(): { prior: PriorDiscovery } | undefined {
@@ -530,50 +658,97 @@ export class McpClient {
       throw new Error('Server URL is required to create transport');
     }
 
-    const baseUrl = new URL(this.config.serverUrl);
+    const urlPolicy = this.getEffectiveUrlPolicy();
+    const baseUrl = urlPolicy
+      ? assertAllowedUrl(this.config.serverUrl, urlPolicy)
+      : new URL(this.config.serverUrl);
+
     const hasAuthorizationHeader = Object.keys(this.config.headers || {})
       .some((key) => key.toLowerCase() === 'authorization');
     const redirectPolicy =
       this.config.transport?.redirectPolicy ?? this.config.serverOptions?.transport?.redirectPolicy;
-    const transportOptions: Record<string, any> = {
-      ...(!hasAuthorizationHeader && { authProvider: this.oauthProvider }),
-      ...(this.config.headers && { requestInit: { headers: this.config.headers } }),
-      ...(redirectPolicy !== undefined && { redirectPolicy }),
-      /**
-       * Custom fetch implementation to handle connection timeouts.
-       * Observation: SDK 1.24.0+ connections may hang indefinitely in some environments.
-       * This wrapper enforces a timeout and properly uses AbortController to unblock the request.
-       */
-      fetch: async (url: RequestInfo | URL, init?: RequestInit) => {
-        const timeout = 30000;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeout);
-        const signal = init?.signal ?
-          // @ts-ignore: AbortSignal.any is available in Node 20+
-          (AbortSignal.any ? AbortSignal.any([init.signal, controller.signal]) : controller.signal) :
-          controller.signal;
+    const onInsufficientScope =
+      this.config.transport?.onInsufficientScope ?? this.config.serverOptions?.transport?.onInsufficientScope;
+    const maxStepUpRetries =
+      this.config.transport?.maxStepUpRetries ?? this.config.serverOptions?.transport?.maxStepUpRetries;
+    const protocolVersion =
+      this._negotiatedProtocolVersion ??
+      this.config.transport?.protocolVersion ??
+      this.config.serverOptions?.transport?.protocolVersion;
+    const discoverResult =
+      this._discoverResult ??
+      this.config.discoverResult ??
+      this.config.serverOptions?.discoverResult;
+    const rawSessionId =
+      this._transportSessionId ??
+      this.config.transport?.sessionId ??
+      this.config.serverOptions?.transport?.sessionId;
+    const explicitLegacySessionId = Boolean(this.config.transport?.sessionId);
+    const resumedSessionId =
+      type === 'streamable-http' &&
+      rawSessionId &&
+      protocolVersion &&
+      (discoverResult !== undefined || (protocolVersion !== '2026-07-28' && explicitLegacySessionId))
+        ? rawSessionId
+        : undefined;
 
-        try {
-          const response = await fetch(url, { ...init, signal });
+    /**
+     * Custom fetch implementation to handle connection timeouts and stale session detection,
+     * layered with hop-by-hop SSRF URL policy and concurrent 401 token tracking.
+     */
+    const timedFetch: TransportFetch = async (url: string | URL, init?: RequestInit) => {
+      const timeout = 30000;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeout);
+      const signal = init?.signal
+        ? // @ts-ignore: AbortSignal.any is available in Node 20+
+          (AbortSignal.any ? AbortSignal.any([init.signal, controller.signal]) : controller.signal)
+        : controller.signal;
 
-          const hasSessionHeader = init?.headers && new Headers(init.headers as HeadersInit).has('mcp-session-id');
+      try {
+        const response = await fetch(url, { ...init, signal });
 
-          if (response.status === 404 && hasSessionHeader) {
-            throw new Error("MCP_SESSION_EXPIRED: Downstream session was not found on the server.");
-          }
+        const hasSessionHeader = init?.headers && new Headers(init.headers as HeadersInit).has('mcp-session-id');
 
-          return response;
-        } finally {
-          clearTimeout(timeoutId);
+        if (response.status === 404 && hasSessionHeader) {
+          throw new Error("MCP_SESSION_EXPIRED: Downstream session was not found on the server.");
         }
+
+        return response;
+      } finally {
+        clearTimeout(timeoutId);
       }
     };
 
-    if (type === 'sse') {
-      return new SSEClientTransport(baseUrl, transportOptions);
-    } else {
-      return new StreamableHTTPClientTransport(baseUrl, transportOptions);
+    const policyFetch: TransportFetch = urlPolicy
+      ? fetchWithinUrlPolicy(timedFetch, urlPolicy)
+      : timedFetch;
+
+    const useOAuthTurns = !hasAuthorizationHeader && Boolean(this.oauthProvider);
+    const transportFetch: TransportFetch = useOAuthTurns
+      ? this._authorizationTurns.wrapFetch(policyFetch)
+      : policyFetch;
+
+    const transportOptions: Record<string, any> = {
+      ...(useOAuthTurns && { authProvider: this.oauthProvider }),
+      ...(this.config.headers && { requestInit: { headers: this.config.headers } }),
+      ...(redirectPolicy !== undefined && { redirectPolicy }),
+      ...(type === 'streamable-http' && resumedSessionId !== undefined && { sessionId: resumedSessionId }),
+      ...(type === 'streamable-http' && resumedSessionId !== undefined && protocolVersion !== undefined && { protocolVersion }),
+      ...(type === 'streamable-http' && onInsufficientScope !== undefined && { onInsufficientScope }),
+      ...(type === 'streamable-http' && maxStepUpRetries !== undefined && { maxStepUpRetries }),
+      fetch: transportFetch,
+    };
+
+    const transport = type === 'sse'
+      ? new SSEClientTransport(baseUrl, transportOptions)
+      : new StreamableHTTPClientTransport(baseUrl, transportOptions);
+
+    if (useOAuthTurns && this.oauthProvider) {
+      this._authorizationTurns.wrapTransport(transport, this.oauthProvider, this.getResolvedLogger());
     }
+
+    return transport;
   }
 
   /**
@@ -605,6 +780,10 @@ export class McpClient {
       this.config.clientMetadataUrl = this.config.clientMetadataUrl || storedOptions?.clientMetadataUrl;
       this.config.skipOfflineAccessConsentPrompt =
         this.config.skipOfflineAccessConsentPrompt ?? storedOptions?.skipOfflineAccessConsentPrompt;
+      this._transportSessionId = this._transportSessionId ?? storedOptions?.transport?.sessionId;
+      if (!this.config.resetAuthorizationRounds) {
+        this._authorizationRounds = this._authorizationRounds ?? parseAuthorizationRounds(storedOptions?.authorizationRounds);
+      }
       this.config.client = mergeMcpSdkClientOptions(storedOptions?.client, this.config.client);
       if (storedOptions?.client && !this.client.transport) {
         this.client = this.createSdkClient();
@@ -639,6 +818,26 @@ export class McpClient {
       cachedTokens: this.config.cachedCredentials?.tokens,
       sessionStore: this._store,
       onRedirect: (redirectUrl: string) => {
+        // During connect(), defer auth_required/onRedirect emission to connect()'s catch
+        // block so isAuthUrlSpent() and startAuthorizationRound() run first and events fire once.
+        if (this._inConnect) return;
+        if (
+          this.oauthProvider &&
+          (this.oauthProvider as AgentsOAuthProvider).isAuthUrlSpent?.(redirectUrl)
+        ) {
+          return;
+        }
+        const decision = startAuthorizationRound(
+          this._authorizationRounds,
+          requestedScope(redirectUrl),
+          Date.now(),
+          stateOfAuthUrl(redirectUrl),
+          this.config.maxAuthorizationRounds,
+        );
+        if (decision._tag === 'exhausted') {
+          return;
+        }
+        this._authorizationRounds = decision.rounds;
         if (this.config.serverId) {
           this._onConnectionEvent.fire({
             type: 'auth_required',
@@ -724,28 +923,34 @@ export class McpClient {
       return;
     }
 
+    const storedOptions = this.getStoredServerOptions();
     if (this.config.hasSession) {
       if (status === 'active' && this._persistedStatus === 'active') {
-        const storedOptions = this.getStoredServerOptions();
         const currentOptions = this.config.serverOptions;
         const unchanged =
           currentOptions &&
           storedOptions.transport?.type === currentOptions.transport?.type &&
+          storedOptions.transport?.sessionId === currentOptions.transport?.sessionId &&
           storedOptions.transport?.protocolVersion === currentOptions.transport?.protocolVersion &&
           storedOptions.transport?.redirectPolicy === currentOptions.transport?.redirectPolicy &&
+          storedOptions.transport?.onInsufficientScope === currentOptions.transport?.onInsufficientScope &&
+          storedOptions.transport?.maxStepUpRetries === currentOptions.transport?.maxStepUpRetries &&
           storedOptions.clientMetadataUrl === currentOptions.clientMetadataUrl &&
           storedOptions.skipOfflineAccessConsentPrompt === currentOptions.skipOfflineAccessConsentPrompt &&
           JSON.stringify(storedOptions.client ?? null) === JSON.stringify(currentOptions.client ?? null) &&
           JSON.stringify(storedOptions.discoverResult ?? null) === JSON.stringify(currentOptions.discoverResult ?? null) &&
-          JSON.stringify(storedOptions.priorDiscovery ?? null) === JSON.stringify(currentOptions.priorDiscovery ?? null);
+          JSON.stringify(storedOptions.priorDiscovery ?? null) === JSON.stringify(currentOptions.priorDiscovery ?? null) &&
+          JSON.stringify(storedOptions.authorizationRounds ?? null) === JSON.stringify(currentOptions.authorizationRounds ?? null);
         if (unchanged) {
           return;
         }
       }
       await this._store.update(this.config.userId, this.config.sessionId, {
         ...this.storageSession,
+        serverOptions: storedOptions,
         status,
       });
+      this.config.serverOptions = storedOptions;
       this._persistedStatus = status;
       return;
     }
@@ -754,14 +959,17 @@ export class McpClient {
     if (!existing) {
       await this._store.create({
         ...this.storageSession,
+        serverOptions: storedOptions,
         status,
       });
     } else {
       await this._store.update(this.config.userId, this.config.sessionId, {
         ...this.storageSession,
+        serverOptions: storedOptions,
         status,
       });
     }
+    this.config.serverOptions = storedOptions;
     this._persistedStatus = status;
   }
 
@@ -787,6 +995,11 @@ export class McpClient {
     const currentType = this.getConfiguredTransportType();
     const transport = this.getTransport(currentType);
     this.transport = transport;
+    const wasResumedSession = Boolean(
+      currentType === 'streamable-http' &&
+      transport instanceof StreamableHTTPClientTransport &&
+      transport.sessionId
+    );
 
     try {
       const connectOptions = this.getConnectOptions();
@@ -797,6 +1010,23 @@ export class McpClient {
       }
       return { transport: currentType };
     } catch (connectError) {
+      if (wasResumedSession && this.isStaleSessionError(connectError)) {
+        this.clearPersistedTransportSession();
+        if (this.client.transport) {
+          try { await this.client.close(); } catch { }
+        }
+        this.client = this.createSdkClient();
+        const freshTransport = this.getTransport('streamable-http');
+        this.transport = freshTransport;
+        const freshConnectOptions = this.getConnectOptions();
+        await this.client.connect(freshTransport, freshConnectOptions);
+        this.captureConnectionMetadata();
+        if (freshConnectOptions?.prior.kind === 'modern') {
+          await this.openRestoredListSubscription();
+        }
+        return { transport: 'streamable-http' };
+      }
+
       if (currentType === 'streamable-http' && isTransportNotImplemented(connectError)) {
         if (this.client.transport) {
           try { await this.client.close(); } catch { }
@@ -842,6 +1072,13 @@ export class McpClient {
       }
     }
 
+    if (this.config.serverUrl) {
+      const policy = this.getEffectiveUrlPolicy();
+      if (policy) {
+        assertAllowedUrl(this.config.serverUrl, policy);
+      }
+    }
+
     await this.ensureSession();
 
     if (!this.oauthProvider) {
@@ -855,7 +1092,13 @@ export class McpClient {
       this.emitStateChange('CONNECTING');
 
       /** Connect using the configured transport. */
-      const { transport } = await this.tryConnect();
+      this._inConnect = true;
+      let transport: TransportType;
+      try {
+        ({ transport } = await this.tryConnect());
+      } finally {
+        this._inConnect = false;
+      }
 
       /** Update transport options to the one that actually worked. */
       this.config.transport = { ...(this.config.transport ?? {}), type: transport };
@@ -909,6 +1152,31 @@ export class McpClient {
 
           throw new Error(message);
         }
+
+        if (
+          this.oauthProvider &&
+          (this.oauthProvider as AgentsOAuthProvider).isAuthUrlSpent?.(authUrl)
+        ) {
+          const message = 'The server still answers 401 after a completed authorization';
+          this.emitError(message, 'auth');
+          this.emitStateChange('FAILED');
+          throw new Error(message);
+        }
+
+        const roundDecision = startAuthorizationRound(
+          this._authorizationRounds,
+          requestedScope(authUrl),
+          Date.now(),
+          stateOfAuthUrl(authUrl),
+          this.config.maxAuthorizationRounds,
+        );
+        if (roundDecision._tag === 'exhausted') {
+          const message = authorizationExhaustedMessage(roundDecision.rounds, roundDecision.scope);
+          this.emitError(message, 'auth');
+          this.emitStateChange('FAILED');
+          throw new Error(message);
+        }
+        this._authorizationRounds = roundDecision.rounds;
 
         this.emitStateChange('AUTHENTICATING');
         this._onObservabilityEvent.fire({
@@ -993,6 +1261,7 @@ export class McpClient {
     }
 
     const currentType = this.getConfiguredTransportType();
+    let tokenExchanged = false;
 
     try {
       const discovery = await this.oauthProvider.discoveryState?.();
@@ -1001,8 +1270,17 @@ export class McpClient {
 
       // Finish auth on the active transport (preserving WWW-Authenticate challenge metadata)
       // or instantiate a fresh transport if none was previously initialized.
+      // Serialized through _authorizationTurns so a concurrent 401 refresh cannot race
+      // with the callback's token exchange.
       const authTransport = this.transport ?? this.getTransport(currentType);
-      await (authTransport as any).finishAuth(authCode, effectiveIss);
+      await this._authorizationTurns.run(() =>
+        (authTransport as any).finishAuth(authCode, effectiveIss)
+      );
+      tokenExchanged = true;
+      this._authorizationRounds = completeAuthorizationRound(this._authorizationRounds, state);
+      // Persist completed authorization round immediately before tryConnect() so a
+      // post-exchange 401/failure cannot lose the round counter or wipe an active session.
+      await this.saveSession(this._persistedStatus ?? 'pending');
 
       this.emitStateChange('AUTHENTICATED');
       this.emitStateChange('CONNECTING');
@@ -1030,7 +1308,9 @@ export class McpClient {
       const msg = error instanceof Error ? error.message : 'Authentication failed';
       this.emitError(msg, 'auth');
       this.emitStateChange('FAILED');
-      await this.deleteTransientSession();
+      if (!tokenExchanged && this._persistedStatus !== 'active') {
+        await this.deleteTransientSession();
+      }
       throw error;
     }
   }
@@ -1067,21 +1347,57 @@ export class McpClient {
    * @returns The full list of tools from the remote server (cached after first call).
    * @throws {Error} When the client is not connected or the request times out.
    */
+  private shouldProbeCapabilitiesDirectly(): boolean {
+    return this.isResumedStreamableHttpSession() && !this.client.getServerCapabilities?.();
+  }
+
+  private async probePaginatedList<TItem, TResult extends { nextCursor?: string }>(
+    method: 'tools/list' | 'prompts/list' | 'resources/list' | 'resources/templates/list',
+    extract: (page: TResult) => TItem[],
+    empty: TResult,
+  ): Promise<TItem[]> {
+    const maxPages = this.config.client?.listMaxPages ?? 64;
+    const seenCursors = new Set<string>();
+    const items: TItem[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+
+    do {
+      pages += 1;
+      if (maxPages > 0 && pages > maxPages) break;
+      const params = cursor !== undefined ? { cursor } : {};
+      const page = await (
+        this.client!.request({ method, params } as any) as Promise<TResult>
+      ).catch(this._capabilityErrorHandler<TResult>(empty, method));
+      items.push(...extract(page));
+      if (!page.nextCursor || seenCursors.has(page.nextCursor)) break;
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    return items;
+  }
+
   async fetchTools(): Promise<Tool[]> {
     if (this.cachedTools) {
       return this.cachedTools;
     }
 
-    // Delegates full pagination to the SDK (v2.2+), which auto-walks nextCursor,
-    // stops cleanly on repeated pages, and enforces ClientOptions.listMaxPages.
-    const toolsResult = await this.withRetry(() =>
-      this.client!.listTools().catch(
+    // On a resumed legacy Streamable HTTP session, SDK v2.5 skipped initialize() so
+    // _serverCapabilities is undefined and client.listTools() would short-circuit to [].
+    // Probe via client.request() directly in that case.
+    const tools = await this.withRetry(async () => {
+      if (this.shouldProbeCapabilitiesDirectly()) {
+        return this.probePaginatedList<Tool, ListToolsResult>('tools/list', (p) => p.tools ?? [], { tools: [] });
+      }
+      const res = await this.client!.listTools().catch(
         this._capabilityErrorHandler<ListToolsResult>({ tools: [] }, 'tools/list')
-      )
-    );
+      );
+      return res.tools;
+    });
 
-    this.cachedTools = toolsResult.tools;
-    return toolsResult.tools;
+    this.cachedTools = tools;
+    return tools;
   }
 
   async fetchPrompts(): Promise<Prompt[]> {
@@ -1089,13 +1405,17 @@ export class McpClient {
       return this.cachedPrompts;
     }
 
-    const promptsResult = await this.withRetry(() =>
-      this.client!.listPrompts().catch(
+    const prompts = await this.withRetry(async () => {
+      if (this.shouldProbeCapabilitiesDirectly()) {
+        return this.probePaginatedList<Prompt, ListPromptsResult>('prompts/list', (p) => p.prompts ?? [], { prompts: [] });
+      }
+      const res = await this.client!.listPrompts().catch(
         this._capabilityErrorHandler<ListPromptsResult>({ prompts: [] }, 'prompts/list')
-      )
-    );
-    this.cachedPrompts = promptsResult.prompts;
-    return promptsResult.prompts;
+      );
+      return res.prompts;
+    });
+    this.cachedPrompts = prompts;
+    return prompts;
   }
 
   async fetchResources(): Promise<Resource[]> {
@@ -1103,13 +1423,17 @@ export class McpClient {
       return this.cachedResources;
     }
 
-    const resourcesResult = await this.withRetry(() =>
-      this.client!.listResources().catch(
+    const resources = await this.withRetry(async () => {
+      if (this.shouldProbeCapabilitiesDirectly()) {
+        return this.probePaginatedList<Resource, ListResourcesResult>('resources/list', (p) => p.resources ?? [], { resources: [] });
+      }
+      const res = await this.client!.listResources().catch(
         this._capabilityErrorHandler<ListResourcesResult>({ resources: [] }, 'resources/list')
-      )
-    );
-    this.cachedResources = resourcesResult.resources;
-    return resourcesResult.resources;
+      );
+      return res.resources;
+    });
+    this.cachedResources = resources;
+    return resources;
   }
 
   async fetchResourceTemplates(): Promise<ResourceTemplateType[]> {
@@ -1117,16 +1441,24 @@ export class McpClient {
       return this.cachedResourceTemplates;
     }
 
-    const templatesResult = await this.withRetry(() =>
-      this.client!.listResourceTemplates().catch(
+    const templates = await this.withRetry(async () => {
+      if (this.shouldProbeCapabilitiesDirectly()) {
+        return this.probePaginatedList<ResourceTemplateType, ListResourceTemplatesResult>(
+          'resources/templates/list',
+          (p) => p.resourceTemplates ?? [],
+          { resourceTemplates: [] },
+        );
+      }
+      const res = await this.client!.listResourceTemplates().catch(
         this._capabilityErrorHandler<ListResourceTemplatesResult>(
           { resourceTemplates: [] },
           'resources/templates/list'
         )
-      )
-    );
-    this.cachedResourceTemplates = templatesResult.resourceTemplates;
-    return templatesResult.resourceTemplates;
+      );
+      return res.resourceTemplates;
+    });
+    this.cachedResourceTemplates = templates;
+    return templates;
   }
 
   /**
@@ -1151,37 +1483,98 @@ export class McpClient {
       throw error;
     }
   }
+  private applyInputRequiredParams<T extends Record<string, unknown>>(
+    params: T,
+    options?: InputRequiredCallOptions,
+  ): T {
+    const validated = validateInputRequiredOptions(options);
+    if (!validated) return params;
+    const hasResponses =
+      validated.inputResponses !== undefined && Object.keys(validated.inputResponses).length > 0;
+    if (!hasResponses && validated.requestState === undefined) {
+      return params;
+    }
+    return {
+      ...params,
+      ...(hasResponses ? { inputResponses: validated.inputResponses } : {}),
+      ...(validated.requestState !== undefined ? { requestState: validated.requestState } : {}),
+    };
+  }
+
   /**
-   * Executes a tool on the connected MCP server
+   * Executes a tool on the connected MCP server.
+   *
+   * For stateless MCP 2026-07-28 `input_required` flows (e.g. serverless elicitation),
+   * pass `{ allowInputRequired: true }` to receive an `InputRequiredResult` directly,
+   * then re-invoke with `{ allowInputRequired: true, inputResponses, requestState }`.
+   *
    * @param toolName - Name of the tool to execute
    * @param toolArgs - Arguments to pass to the tool
-   * @returns Tool execution result
+   * @param options - Optional stateless 2026-07-28 multi-round-trip options
+   * @returns Tool execution result (or `InputRequiredResult` when `allowInputRequired: true`)
    * @throws {Error} When client is not connected
    */
-  async callTool(toolName: string, toolArgs: Record<string, unknown>): Promise<CallToolResult> {
-    const request: CallToolRequest = {
-      method: 'tools/call',
-      params: {
+  async callTool(toolName: string, toolArgs: Record<string, unknown>): Promise<CallToolResult>;
+  async callTool(
+    toolName: string,
+    toolArgs: Record<string, unknown>,
+    options: InputRequiredCallOptions & { allowInputRequired?: false },
+  ): Promise<CallToolResult>;
+  async callTool(
+    toolName: string,
+    toolArgs: Record<string, unknown>,
+    options: InputRequiredCallOptions,
+  ): Promise<CallToolResult | InputRequiredResult>;
+  async callTool(
+    toolName: string,
+    toolArgs: Record<string, unknown>,
+    options?: InputRequiredCallOptions,
+  ): Promise<CallToolResult | InputRequiredResult> {
+    const validatedOptions = validateInputRequiredOptions(options);
+    const params = this.applyInputRequiredParams(
+      {
         name: toolName,
         arguments: toolArgs,
       },
+      validatedOptions,
+    );
+    const request: CallToolRequest = {
+      method: 'tools/call',
+      params,
     };
+    const toolHasOutputSchema = Boolean(
+      this.cachedTools?.find((t) => t.name === toolName)?.outputSchema,
+    );
 
     try {
-      const result = await this.withRetry(() =>
-        this.client!.callTool(request.params)
-      );
+      const result = await this.withRetry(() => {
+        if (validatedOptions?.allowInputRequired) {
+          // Prefer SDK Client.callTool(..., { allowInputRequired: true }) so SEP-2243
+          // Mcp-Param-* header mirroring still runs. Fall back to client.request() only
+          // when the tool declares outputSchema (SDK v2.5.0 validates outputSchema on
+          // InputRequiredResult in Client.callTool).
+          return toolHasOutputSchema
+            ? (this.client!.request(request, { allowInputRequired: true }) as Promise<CallToolResult | InputRequiredResult>)
+            : (this.client!.callTool(request.params, { allowInputRequired: true }) as Promise<CallToolResult | InputRequiredResult>);
+        }
+        return this.client!.callTool(request.params);
+      });
 
       this._onObservabilityEvent.fire({
         type: 'mcp:client:tool_call',
         level: 'info',
-        message: `Tool ${toolName} called successfully`,
-        displayMessage: `Called tool ${toolName}`,
+        message: isInputRequiredResult(result)
+          ? `Tool ${toolName} requires additional input`
+          : `Tool ${toolName} called successfully`,
+        displayMessage: isInputRequiredResult(result)
+          ? `Tool ${toolName} requires input`
+          : `Called tool ${toolName}`,
         sessionId: this.config.sessionId,
         serverId: this.config.serverId,
         payload: {
           toolName,
           args: toolArgs,
+          ...(isInputRequiredResult(result) ? { inputRequired: true } : {}),
         },
         timestamp: Date.now(),
         id: nanoid(),
@@ -1239,21 +1632,43 @@ export class McpClient {
    * Gets a specific prompt with arguments
    * @param name - Name of the prompt
    * @param args - Arguments for the prompt
-   * @returns Prompt content
+   * @param options - Optional stateless 2026-07-28 multi-round-trip options
+   * @returns Prompt content (or `InputRequiredResult` when `allowInputRequired: true`)
    * @throws {Error} When client is not connected
    */
-  async getPrompt(name: string, args?: Record<string, string>): Promise<GetPromptResult> {
-
+  async getPrompt(name: string, args?: Record<string, string>): Promise<GetPromptResult>;
+  async getPrompt(
+    name: string,
+    args: Record<string, string> | undefined,
+    options: InputRequiredCallOptions & { allowInputRequired?: false },
+  ): Promise<GetPromptResult>;
+  async getPrompt(
+    name: string,
+    args: Record<string, string> | undefined,
+    options: InputRequiredCallOptions,
+  ): Promise<GetPromptResult | InputRequiredResult>;
+  async getPrompt(
+    name: string,
+    args?: Record<string, string>,
+    options?: InputRequiredCallOptions,
+  ): Promise<GetPromptResult | InputRequiredResult> {
     const request: GetPromptRequest = {
       method: 'prompts/get',
-      params: {
-        name,
-        arguments: args,
-      },
+      params: this.applyInputRequiredParams(
+        {
+          name,
+          arguments: args,
+        },
+        options,
+      ),
     };
 
+    const requestOptions: RequestOptions | undefined = options?.allowInputRequired
+      ? { allowInputRequired: true }
+      : undefined;
+
     return await this.withRetry(() =>
-      this.client!.request(request) as Promise<GetPromptResult>
+      this.client!.request(request, requestOptions) as Promise<GetPromptResult | InputRequiredResult>
     );
   }
 
@@ -1345,20 +1760,39 @@ export class McpClient {
   /**
    * Reads a specific resource from the connected MCP server
    * @param uri - The URI of the resource to read
-   * @returns The resource content
+   * @param options - Optional stateless 2026-07-28 multi-round-trip options
+   * @returns The resource content (or `InputRequiredResult` when `allowInputRequired: true`)
    * @throws {Error} When client is not connected
    */
-  async readResource(uri: string): Promise<ReadResourceResult> {
-
+  async readResource(uri: string): Promise<ReadResourceResult>;
+  async readResource(
+    uri: string,
+    options: InputRequiredCallOptions & { allowInputRequired?: false },
+  ): Promise<ReadResourceResult>;
+  async readResource(
+    uri: string,
+    options: InputRequiredCallOptions,
+  ): Promise<ReadResourceResult | InputRequiredResult>;
+  async readResource(
+    uri: string,
+    options?: InputRequiredCallOptions,
+  ): Promise<ReadResourceResult | InputRequiredResult> {
     const request: ReadResourceRequest = {
       method: 'resources/read',
-      params: {
-        uri,
-      },
+      params: this.applyInputRequiredParams(
+        {
+          uri,
+        },
+        options,
+      ),
     };
 
+    const requestOptions: RequestOptions | undefined = options?.allowInputRequired
+      ? { allowInputRequired: true }
+      : undefined;
+
     return await this.withRetry(() =>
-      this.client!.request(request) as Promise<ReadResourceResult>
+      this.client!.request(request, requestOptions) as Promise<ReadResourceResult | InputRequiredResult>
     );
   }
 
@@ -1372,16 +1806,38 @@ export class McpClient {
    *
    * Non-transient errors (network failures, auth errors, etc.) propagate as-is.
    */
-  private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
-    try {
-      return await fn();
-    } catch (error) {
-      if (!(error instanceof Error && error.message.includes('MCP_SESSION_EXPIRED'))) throw error;
+  private async recoverStaleSession(): Promise<void> {
+    if (this._recoveryPromise) {
+      return this._recoveryPromise;
+    }
+    const recovery = (async () => {
+      this.clearPersistedTransportSession();
       if (this.client.transport) {
         try { await this.client.close(); } catch { }
         this.transport = null;
       }
-      await this.reconnect();
+      // Preserve _authorizationRounds during automatic 404 session recovery
+      // (only explicit user reconnect() resets authorization round budgets).
+      await this.ensureSession();
+      if (!this.oauthProvider) throw new Error('OAuth provider not initialized');
+      await this.connect();
+    })();
+    this._recoveryPromise = recovery;
+    try {
+      await recovery;
+    } finally {
+      if (this._recoveryPromise === recovery) {
+        this._recoveryPromise = null;
+      }
+    }
+  }
+
+  private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!this.isStaleSessionError(error, true)) throw error;
+      await this.recoverStaleSession();
       return await fn();
     }
   }
@@ -1393,6 +1849,7 @@ export class McpClient {
    * @throws {Error} When OAuth provider is not initialized
    */
   async reconnect(): Promise<void> {
+    this._authorizationRounds = undefined;
     await this.ensureSession();
     if (!this.oauthProvider) throw new Error('OAuth provider not initialized');
     await this.connect();
@@ -1403,6 +1860,8 @@ export class McpClient {
    * Invalidates credentials and disconnects the client
    */
   async clearSession(): Promise<void> {
+    this._authorizationRounds = undefined;
+    this.clearPersistedTransportSession();
     try {
       await this.ensureSession();
     } catch (error) {
@@ -1420,6 +1879,7 @@ export class McpClient {
 
     if (this.oauthProvider) {
       await (this.oauthProvider as any).invalidateCredentials('all');
+      (this.oauthProvider as AgentsOAuthProvider).retire?.();
     }
 
     await this._store.delete(this.config.userId, this.config.sessionId);
@@ -1443,21 +1903,27 @@ export class McpClient {
    * (section "Session Management", rule 5). This is best-effort — errors
    * (e.g. server already restarted, 404/405 responses) are silently ignored.
    */
-  async disconnect(): Promise<void> {
+  async disconnect(options?: { terminateSession?: boolean }): Promise<void> {
+    const shouldTerminate = options?.terminateSession ?? true;
+    // Retire the OAuth provider synchronously before any async teardown so
+    // concurrent background refreshes cannot write stale credentials to storage.
+    if (this.oauthProvider) {
+      (this.oauthProvider as AgentsOAuthProvider).retire?.();
+    }
     await this.closeRestoredListSubscription();
 
     // Per the MCP Streamable HTTP spec (2025-11-25 / 2026-07-28), clients SHOULD send an
     // HTTP DELETE with the mcp-session-id header when they no longer need a
-    // session. The server MAY respond with 405 if it doesn't support explicit
-    // termination — terminateSession() handles that gracefully.
-    // SSEClientTransport has no session concept, so we guard with instanceof.
-    if (this.transport instanceof StreamableHTTPClientTransport) {
+    // session. Stateless serverless handlers may pass `{ terminateSession: false }` so
+    // the persisted transport session ID can be resumed on the next cold start.
+    if (shouldTerminate && this.transport instanceof StreamableHTTPClientTransport) {
       try {
         await this.transport.terminateSession();
       } catch {
         // Best-effort: server may be unreachable or may have already expired
         // the session. Either way, we proceed with local cleanup.
       }
+      this.clearPersistedTransportSession();
     }
 
     if (this.client.transport) {
@@ -1534,6 +2000,11 @@ export class McpClient {
   /** Gets the in-memory server/discover result from the SDK connection, when available. */
   getDiscoverResult(): DiscoverResult | undefined {
     return this._discoverResult;
+  }
+
+  /** Gets the active or persisted Streamable HTTP `mcp-session-id`, when available. */
+  getTransportSessionId(): string | undefined {
+    return this._transportSessionId;
   }
 
   /**

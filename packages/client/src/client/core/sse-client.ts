@@ -11,12 +11,14 @@ import type {
   McpObservabilityEvent,
   McpAppsUIEvent
 } from '../../shared/events.js';
-import type {
-  McpRpcRequest,
-  McpRpcResponse,
-  McpRpcMethod,
-  McpRpcParams,
-  ConnectParams,
+import {
+  isInputRequiredResult,
+  type McpRpcRequest,
+  type McpRpcResponse,
+  type McpRpcMethod,
+  type McpRpcParams,
+  type InputRequiredCallOptions,
+  type ConnectParams,
   SessionListResult,
   ConnectResult,
   DisconnectResult,
@@ -136,10 +138,20 @@ export class SSEClient {
   async callTool(
     sessionId: string,
     toolName: string,
-    toolArgs: Record<string, unknown>
+    toolArgs: Record<string, unknown>,
+    options?: InputRequiredCallOptions
   ): Promise<unknown> {
-    const result = await this.sendRequest('callTool', { sessionId, toolName, toolArgs });
-    this.emitUiEventIfPresent(result, sessionId, toolName);
+    const result = await this.sendRequest('callTool', {
+      sessionId,
+      toolName,
+      toolArgs,
+      ...(options?.allowInputRequired !== undefined ? { allowInputRequired: options.allowInputRequired } : {}),
+      ...(options?.inputResponses !== undefined ? { inputResponses: options.inputResponses } : {}),
+      ...(options?.requestState !== undefined ? { requestState: options.requestState } : {}),
+    });
+    if (!isInputRequiredResult(result)) {
+      this.emitUiEventIfPresent(result, sessionId, toolName);
+    }
     return result;
   }
 
@@ -155,8 +167,20 @@ export class SSEClient {
     return this.sendRequest<ListPromptsResult>('listPrompts', { sessionId });
   }
 
-  async getPrompt(sessionId: string, name: string, args?: Record<string, string>): Promise<unknown> {
-    return this.sendRequest('getPrompt', { sessionId, name, args });
+  async getPrompt(
+    sessionId: string,
+    name: string,
+    args?: Record<string, string>,
+    options?: InputRequiredCallOptions
+  ): Promise<unknown> {
+    return this.sendRequest('getPrompt', {
+      sessionId,
+      name,
+      args,
+      ...(options?.allowInputRequired !== undefined ? { allowInputRequired: options.allowInputRequired } : {}),
+      ...(options?.inputResponses !== undefined ? { inputResponses: options.inputResponses } : {}),
+      ...(options?.requestState !== undefined ? { requestState: options.requestState } : {}),
+    });
   }
 
   async listResources(sessionId: string): Promise<ListResourcesResult> {
@@ -167,8 +191,18 @@ export class SSEClient {
     return this.sendRequest<ListResourceTemplatesResult>('listResourceTemplates', { sessionId });
   }
 
-  async readResource(sessionId: string, uri: string): Promise<unknown> {
-    return this.sendRequest('readResource', { sessionId, uri });
+  async readResource(
+    sessionId: string,
+    uri: string,
+    options?: InputRequiredCallOptions
+  ): Promise<unknown> {
+    return this.sendRequest('readResource', {
+      sessionId,
+      uri,
+      ...(options?.allowInputRequired !== undefined ? { allowInputRequired: options.allowInputRequired } : {}),
+      ...(options?.inputResponses !== undefined ? { inputResponses: options.inputResponses } : {}),
+      ...(options?.requestState !== undefined ? { requestState: options.requestState } : {}),
+    });
   }
 
   async listSkills(

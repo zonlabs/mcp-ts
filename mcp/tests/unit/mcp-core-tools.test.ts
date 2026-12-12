@@ -97,7 +97,7 @@ vi.mock("../../src/core/codemode-runtime", () => ({
   createWorkflowCodeModeRuntime: mockCreateCodeModeRuntime,
 }));
 
-import { registerMcpCoreTools } from "../../src/core/mcp-core-tools";
+import { registerMcpCoreTools, setMcpServerEra } from "../../src/core/mcp-core-tools";
 
 function makeExtra(userId = "user-abc") {
   return { authInfo: { extra: { userId } } };
@@ -414,6 +414,127 @@ describe("mcp-core-tools", () => {
       expect(mockToolRouterCallTool).toHaveBeenCalledWith({
         toolId: "docs-server::search_docs",
         args: { query: "guide" },
+      });
+    });
+
+    it("forwards stateless 2026-07-28 input_required elicitation on modern era and continuation rounds", async () => {
+      const elicitResult = {
+        resultType: "input_required",
+        requestState: "state-round-1",
+        inputRequests: {
+          confirm: {
+            method: "elicitation/create",
+            params: {
+              mode: "form",
+              message: "Confirm deploy?",
+              requestedSchema: {
+                type: "object",
+                properties: { ok: { type: "boolean" } },
+                required: ["ok"],
+              },
+            },
+          },
+        },
+      };
+      mockToolRouterCallTool
+        .mockResolvedValueOnce(elicitResult)
+        .mockResolvedValueOnce({ content: [{ type: "text", text: "deployed" }] });
+
+      const handlers = new Map<string, Function>();
+      const server = {
+        registerTool: (name: string, _config: unknown, handler: Function) =>
+          handlers.set(name, handler),
+      };
+
+      setMcpServerEra(server, "modern");
+      registerMcpCoreTools(server as never);
+      const handler = handlers.get("call_mcp_tool");
+
+      const round1 = await handler?.(
+        { toolId: "docs-server::deploy", args: { env: "prod" } },
+        makeExtra()
+      );
+      expect(mockToolRouterCallTool).toHaveBeenNthCalledWith(1, {
+        toolId: "docs-server::deploy",
+        args: { env: "prod" },
+        options: { allowInputRequired: true },
+      });
+      expect(round1).toEqual({
+        resultType: "input_required",
+        requestState: "state-round-1",
+        inputRequests: elicitResult.inputRequests,
+      });
+
+      const round2 = await handler?.(
+        { toolId: "docs-server::deploy", args: { env: "prod" } },
+        {
+          ...makeExtra(),
+          mcpReq: {
+            requestState: () => "state-round-1",
+            inputResponses: {
+              confirm: { action: "accept", content: { ok: true } },
+            },
+          },
+        }
+      );
+      expect(mockToolRouterCallTool).toHaveBeenNthCalledWith(2, {
+        toolId: "docs-server::deploy",
+        args: { env: "prod" },
+        options: {
+          allowInputRequired: true,
+          requestState: "state-round-1",
+          inputResponses: {
+            confirm: { action: "accept", content: { ok: true } },
+          },
+        },
+      });
+      expect(round2).toEqual({ content: [{ type: "text", text: "deployed" }] });
+    });
+
+    it("omits allowInputRequired on legacy era or when clientCapabilities omits elicitation", async () => {
+      mockToolRouterCallTool.mockResolvedValue({
+        content: [{ type: "text", text: "ok" }],
+      });
+
+      const legacyHandlers = new Map<string, Function>();
+      const legacyServer = {
+        registerTool: (name: string, _config: unknown, handler: Function) =>
+          legacyHandlers.set(name, handler),
+      };
+      setMcpServerEra(legacyServer, "legacy");
+      registerMcpCoreTools(legacyServer as never);
+
+      await legacyHandlers.get("call_mcp_tool")?.(
+        { toolId: "docs-server::ping", args: {} },
+        makeExtra()
+      );
+      expect(mockToolRouterCallTool).toHaveBeenLastCalledWith({
+        toolId: "docs-server::ping",
+        args: {},
+      });
+
+      const modernHandlers = new Map<string, Function>();
+      const modernServer = {
+        registerTool: (name: string, _config: unknown, handler: Function) =>
+          modernHandlers.set(name, handler),
+      };
+      setMcpServerEra(modernServer, "modern");
+      registerMcpCoreTools(modernServer as never);
+
+      await modernHandlers.get("call_mcp_tool")?.(
+        { toolId: "docs-server::ping", args: {} },
+        {
+          ...makeExtra(),
+          mcpReq: {
+            envelope: {
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }
+      );
+      expect(mockToolRouterCallTool).toHaveBeenLastCalledWith({
+        toolId: "docs-server::ping",
+        args: {},
       });
     });
   });

@@ -2,12 +2,20 @@ import type { SessionStore, Session } from '../storage/types.js';
 import { sessions } from '../storage/index.js';
 import { McpClient, mergeMcpSdkClientOptions, type McpClientOptions, type McpSdkClientOptions } from '../mcp/client.js';
 import type { DpopProviderOption } from '../mcp/storage-oauth-provider.js';
+import {
+  DEFAULT_MCP_URL_POLICY,
+  assertAllowedUrl,
+  fetchWithinUrlPolicy,
+  validateUrlPolicy,
+  type UrlPolicy,
+} from '../mcp/url-policy.js';
 import { parseOAuthState } from '../../shared/utils.js';
 import { STATE_EXPIRATION_MS } from '../../shared/constants.js';
 import { discoverOAuthServerInfo } from '@modelcontextprotocol/client';
 import type {
   CallToolResult,
   GetPromptResult,
+  InputRequiredResult,
   ReadResourceResult,
   SdkLogger,
   StoredOAuthTokens,
@@ -66,6 +74,8 @@ export interface McpServersResourceOptions {
   scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   /** Opt-in DPoP session or factory for sender-constrained tokens. */
   dpop?: DpopProviderOption;
+  /** Outbound URL / SSRF policy enforced on server URLs, OAuth discovery, and redirect hops. */
+  urlPolicy?: UrlPolicy | false;
 }
 
 /**
@@ -79,15 +89,31 @@ export class McpServersResource {
   private readonly logger?: SdkLogger;
   private readonly scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   private readonly dpop?: DpopProviderOption;
+  private readonly urlPolicy?: UrlPolicy | false;
   private readonly clientPool = new Map<string, McpClient>();
 
   constructor(options: McpServersResourceOptions = {}) {
+    if (options.urlPolicy && typeof options.urlPolicy === 'object') {
+      validateUrlPolicy(options.urlPolicy);
+    }
     this.storage = options.storage ?? sessions;
     this.onDeleteSession = options.onDeleteSession;
     this.clientOptions = options.client;
     this.logger = options.logger;
     this.scopeForRefresh = options.scopeForRefresh;
     this.dpop = options.dpop;
+    this.urlPolicy = options.urlPolicy;
+  }
+
+  private getEffectiveUrlPolicy(): UrlPolicy | undefined {
+    if (this.urlPolicy === false) return undefined;
+    return this.urlPolicy ?? DEFAULT_MCP_URL_POLICY;
+  }
+
+  private getOAuthDiscoveryOptions(): { fetchFn: ReturnType<typeof fetchWithinUrlPolicy> } | undefined {
+    const policy = this.getEffectiveUrlPolicy();
+    if (!policy) return undefined;
+    return { fetchFn: fetchWithinUrlPolicy(fetch, policy) };
   }
 
   private getClientKey(userId: string, targetId: string): string {
@@ -116,6 +142,7 @@ export class McpServersResource {
       logger: this.logger,
       scopeForRefresh: this.scopeForRefresh,
       dpop: this.dpop,
+      urlPolicy: this.urlPolicy,
       sessionStatus: session.status,
       sessionStore: this.storage,
       ...overrides,
@@ -211,8 +238,13 @@ export class McpServersResource {
       throw new Error('url is required');
     }
 
+    const policy = this.getEffectiveUrlPolicy();
+    if (policy) {
+      assertAllowedUrl(params.url, policy);
+    }
+
     try {
-      const info = await discoverOAuthServerInfo(params.url);
+      const info = await discoverOAuthServerInfo(params.url, this.getOAuthDiscoveryOptions());
       if (info?.authorizationServerMetadata) {
         const as = info.authorizationServerMetadata;
         return {
@@ -231,7 +263,10 @@ export class McpServersResource {
         supported: false,
         error: `Error fetching OAuth configuration: MCP server ${params.url} does not implement OAuth`,
       };
-    } catch {
+    } catch (err: any) {
+      if (typeof err?.message === 'string' && err.message.startsWith('Blocked URL:')) {
+        throw err;
+      }
       return {
         supported: false,
         error: `Error fetching OAuth configuration: MCP server ${params.url} does not implement OAuth`,
@@ -245,6 +280,10 @@ export class McpServersResource {
    */
   async create(params: McpServersCreateParameters): Promise<McpServer> {
     const session = toSession(params);
+    const policy = this.getEffectiveUrlPolicy();
+    if (policy) {
+      assertAllowedUrl(session.serverUrl, policy);
+    }
     let authRedirectUrl: string | undefined;
 
     if (session.enabled !== false) {
@@ -405,6 +444,11 @@ export class McpServersResource {
       throw new Error(`MCP server "${params.serverId}" not found for user "${params.userId}"`);
     }
 
+    const policy = this.getEffectiveUrlPolicy();
+    if (policy) {
+      assertAllowedUrl(session.serverUrl, policy);
+    }
+
     let authRedirectUrl: string | undefined;
 
     const mcpClient = this.createClientForSession(session, {
@@ -426,13 +470,19 @@ export class McpServersResource {
 
     const authUrl = authRedirectUrl || (mcpClient.oauthProvider as any)?.authUrl || session.authUrl;
     if (!authUrl) {
+      if (typeof connectError?.message === 'string' && connectError.message.startsWith('Blocked URL:')) {
+        throw connectError;
+      }
       try {
-        const info = await discoverOAuthServerInfo(session.serverUrl);
+        const info = await discoverOAuthServerInfo(session.serverUrl, this.getOAuthDiscoveryOptions());
         if (!info?.authorizationServerMetadata) {
           throw new Error(`Error fetching OAuth configuration: MCP server ${session.serverUrl} does not implement OAuth`);
         }
       } catch (discErr: any) {
-        if (discErr.message?.includes('does not implement OAuth')) {
+        if (
+          discErr.message?.includes('does not implement OAuth') ||
+          discErr.message?.startsWith('Blocked URL:')
+        ) {
           throw discErr;
         }
       }
@@ -516,11 +566,19 @@ export class McpServersResource {
    * Executes a tool on an MCP server.
    *
    * Enforces the server's toolPolicy by default. Pass `{ bypassPolicy: true }`
-   * only for administrative diagnostics.
+   * only for administrative diagnostics. Pass `{ allowInputRequired: true }`
+   * (plus `inputResponses`/`requestState` on follow-up rounds) for stateless
+   * MCP 2026-07-28 elicitation/input-required flows.
    */
   async callTool(
+    params: McpServersCallToolParameters & { bypassPolicy?: boolean; allowInputRequired?: false }
+  ): Promise<CallToolResult>;
+  async callTool(
     params: McpServersCallToolParameters & { bypassPolicy?: boolean }
-  ): Promise<CallToolResult> {
+  ): Promise<CallToolResult | InputRequiredResult>;
+  async callTool(
+    params: McpServersCallToolParameters & { bypassPolicy?: boolean }
+  ): Promise<CallToolResult | InputRequiredResult> {
     if (!params.userId || !params.serverId || !params.toolName) {
       throw new Error('userId, serverId, and toolName are required');
     }
@@ -535,8 +593,20 @@ export class McpServersResource {
       assertToolAllowed(session.toolPolicy, params.toolName, session.serverId);
     }
     const client = await this.getClient(params.userId, params.serverId);
+    const inputOptions =
+      params.allowInputRequired !== undefined ||
+      params.inputResponses !== undefined ||
+      params.requestState !== undefined
+        ? {
+            allowInputRequired: params.allowInputRequired,
+            inputResponses: params.inputResponses,
+            requestState: params.requestState,
+          }
+        : undefined;
     try {
-      return await client.callTool(params.toolName, params.args ?? {});
+      return inputOptions
+        ? await client.callTool(params.toolName, params.args ?? {}, inputOptions)
+        : await client.callTool(params.toolName, params.args ?? {});
     } catch (err) {
       // On error, evict the pooled client so next call reconnects cleanly
       this.clientPool.delete(this.getClientKey(params.userId, session.sessionId));
@@ -559,12 +629,32 @@ export class McpServersResource {
   /**
    * Gets a specific prompt with arguments from an MCP server.
    */
-  async getPrompt(params: McpServersGetPromptParameters): Promise<GetPromptResult> {
+  async getPrompt(
+    params: McpServersGetPromptParameters & { allowInputRequired?: false }
+  ): Promise<GetPromptResult>;
+  async getPrompt(
+    params: McpServersGetPromptParameters
+  ): Promise<GetPromptResult | InputRequiredResult>;
+  async getPrompt(
+    params: McpServersGetPromptParameters
+  ): Promise<GetPromptResult | InputRequiredResult> {
     if (!params.userId || !params.serverId || !params.name) {
       throw new Error('userId, serverId, and name are required');
     }
     const client = await this.getClient(params.userId, params.serverId);
-    return await client.getPrompt(params.name, params.args);
+    const inputOptions =
+      params.allowInputRequired !== undefined ||
+      params.inputResponses !== undefined ||
+      params.requestState !== undefined
+        ? {
+            allowInputRequired: params.allowInputRequired,
+            inputResponses: params.inputResponses,
+            requestState: params.requestState,
+          }
+        : undefined;
+    return inputOptions
+      ? await client.getPrompt(params.name, params.args, inputOptions)
+      : await client.getPrompt(params.name, params.args);
   }
 
   /**
@@ -582,12 +672,32 @@ export class McpServersResource {
   /**
    * Reads a specific resource URI from an MCP server.
    */
-  async readResource(params: McpServersReadResourceParameters): Promise<ReadResourceResult> {
+  async readResource(
+    params: McpServersReadResourceParameters & { allowInputRequired?: false }
+  ): Promise<ReadResourceResult>;
+  async readResource(
+    params: McpServersReadResourceParameters
+  ): Promise<ReadResourceResult | InputRequiredResult>;
+  async readResource(
+    params: McpServersReadResourceParameters
+  ): Promise<ReadResourceResult | InputRequiredResult> {
     if (!params.userId || !params.serverId || !params.uri) {
       throw new Error('userId, serverId, and uri are required');
     }
     const client = await this.getClient(params.userId, params.serverId);
-    return await client.readResource(params.uri);
+    const inputOptions =
+      params.allowInputRequired !== undefined ||
+      params.inputResponses !== undefined ||
+      params.requestState !== undefined
+        ? {
+            allowInputRequired: params.allowInputRequired,
+            inputResponses: params.inputResponses,
+            requestState: params.requestState,
+          }
+        : undefined;
+    return inputOptions
+      ? await client.readResource(params.uri, inputOptions)
+      : await client.readResource(params.uri);
   }
 
   /**
