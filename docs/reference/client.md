@@ -197,9 +197,11 @@ const client = new SSEClient({
 - `disconnectFromServer(sessionId): Promise<{ success: true }>`
 - `getSession(sessionId): Promise<GetSessionResult>`
 - `finishAuth(state, code): Promise<FinishAuthResult>`
-- `callTool(sessionId, name, args): Promise<unknown>`
+- `callTool(sessionId, name, args, options?: InputRequiredCallOptions): Promise<unknown>`
 - `listTools(sessionId): Promise<ListToolsRpcResult>`
 - `listPrompts(sessionId): Promise<ListPromptsResult>`
-- `getPrompt(sessionId, name, args?): Promise<unknown>`
+- `getPrompt(sessionId, name, args?, options?: InputRequiredCallOptions): Promise<unknown>`
 - `listResources(sessionId): Promise<ListResourcesResult>`
-- `readResource(sessionId, uri): Promise<unknown>`
+- `readResource(sessionId, uri, options?: InputRequiredCallOptions): Promise<unknown>`
+
+Use `isInputRequiredResult(result)` from `@mcp-ts/client/sse` or `@mcp-ts/client/react` to check whether a `callTool`, `getPrompt`, or `readResource` response returned a stateless `2026-07-28` `InputRequiredResult`.

@@ -63,9 +63,10 @@ interface Session {
     clientMetadataUrl?: string;
     skipOfflineAccessConsentPrompt?: boolean;
     client?: StoredMcpSdkClientOptions;
-    transport?: { type?: 'sse' | 'streamable-http'; protocolVersion?: string; redirectPolicy?: 'same-origin' | 'follow' };
+    transport?: { type?: 'sse' | 'streamable-http'; sessionId?: string; protocolVersion?: string; redirectPolicy?: 'same-origin' | 'follow' };
     discoverResult?: DiscoverResult;
     priorDiscovery?: PriorDiscovery;
+    authorizationRounds?: AuthorizationRounds;
   } | null;
   status: 'pending' | 'active';
   createdAt: number;
@@ -108,7 +109,31 @@ interface ToolPolicy {
 | `validateToolPolicyAgainstTools(policy, tools, serverId?)` | Validates all tool IDs correspond to actual tools |
 ```
 
-## Error Handling
+## Error Handling & Stateless Elicitation
+
+### `InputRequiredCallOptions` & `isInputRequiredResult`
+
+Used for stateless `2026-07-28` `input_required` elicitation round-trips across `callTool`, `getPrompt`, `readResource`, `useMcp`, `SSEClient`, and `ToolRouter`:
+
+```typescript
+import { isInputRequiredResult, type InputRequiredCallOptions, type InputRequiredResult } from '@mcp-ts/client';
+
+const options: InputRequiredCallOptions = {
+  allowInputRequired: true,
+  requestState: previousResult.requestState,
+  inputResponses: {
+    confirm: { action: 'accept', content: { approved: true } },
+  },
+};
+
+if (isInputRequiredResult(result)) {
+  // Handle result.inputRequests and echo result.requestState
+}
+```
+
+### `UrlElicitationRequiredError`
+
+Re-exported from `@modelcontextprotocol/client` on `@mcp-ts/client` for callers handling URL-mode elicitation errors (`-32042`) when `allowInputRequired` is not enabled.
 
 ### UnauthorizedError
 

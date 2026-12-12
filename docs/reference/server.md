@@ -18,6 +18,7 @@ const { GET, POST } = createNextMcpHandler({
   clientDefaults?: ClientMetadata,
   getClientMetadata?: (request) => ClientMetadata | Promise<ClientMetadata>,
   allowCrossOriginRedirects?: boolean, // default: false
+  urlPolicy?: UrlPolicy | false,
   logger?: SdkLogger,
 });
 ```
@@ -44,6 +45,7 @@ const handler = createSSEHandler({
   clientDefaults?: ClientMetadata,
   getClientMetadata?: (request) => ClientMetadata | Promise<ClientMetadata>,
   allowCrossOriginRedirects?: boolean, // default: false
+  urlPolicy?: UrlPolicy | false,
   logger?: SdkLogger,
 });
 ```
@@ -131,6 +133,9 @@ const client = new MCPClient({
   skipOfflineAccessConsentPrompt?: boolean,
   scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>,
   dpop?: DpopProviderOption,
+  urlPolicy?: UrlPolicy | false,
+  maxAuthorizationRounds?: number,
+  resetAuthorizationRounds?: boolean,
 });
 ```
 
@@ -176,13 +181,13 @@ The authorization server advertises CIMD support in its OAuth metadata. If it do
 #### Common methods
 
 - `connect(): Promise<void>`
-- `disconnect(reason?: string): void`
+- `disconnect(options?: { terminateSession?: boolean }): Promise<void>`
 - `listTools(): Promise<ListToolsResult>`
-- `callTool(name, args): Promise<CallToolResult>`
+- `callTool(name, args, options?: InputRequiredCallOptions): Promise<CallToolResult | InputRequiredResult>`
 - `listPrompts(): Promise<ListPromptsResult>`
-- `getPrompt(name, args?): Promise<GetPromptResult>`
+- `getPrompt(name, args?, options?: InputRequiredCallOptions): Promise<GetPromptResult | InputRequiredResult>`
 - `listResources(): Promise<ListResourcesResult>`
-- `readResource(uri): Promise<ReadResourceResult>`
+- `readResource(uri, options?: InputRequiredCallOptions): Promise<ReadResourceResult | InputRequiredResult>`
 - `finishAuth(code, state?): Promise<void>`
 - `getNegotiatedProtocolVersion(): string | undefined`
 - `getProtocolEra(): 'legacy' | 'modern' | undefined`
@@ -211,6 +216,7 @@ const mcp = new McpManager(userId, {
   logger?: SdkLogger,
   scopeForRefresh?: (tokens) => string | undefined | Promise<string | undefined>,
   dpop?: DpopProviderOption,
+  urlPolicy?: UrlPolicy | false,
 });
 ```
 
