@@ -6,33 +6,43 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
-  "worker_loaders": [
-    {
-      "binding": "LOADER"
-    }
-  ],
+  // Temporarily omitted: Dynamic Workers (`worker_loaders`).
   "vars": {
     "MCP_TS_STORAGE_TYPE": "supabase"
   },
   "durable_objects": {
     "bindings": [
-      { "name": "BRIDGE_SESSION", "class_name": "BridgeSession" },
-      { "name": "OAUTH_CODES", "class_name": "OAuthCodeStore" }
+      {
+        "name": "BRIDGE_SESSION",
+        "class_name": "BridgeSession"
+      },
+      {
+        "name": "OAUTH_CODES",
+        "class_name": "OAuthCodeStore"
+      }
     ]
   },
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["DeviceConnection"]
+      "new_sqlite_classes": [
+        "DeviceConnection"
+      ]
     },
     {
       "tag": "v2",
-      "new_sqlite_classes": ["OAuthCodeStore"]
+      "new_sqlite_classes": [
+        "OAuthCodeStore"
+      ]
     },
     {
       "tag": "v3",
-      "new_sqlite_classes": ["BridgeSession"],
-      "deleted_classes": ["DeviceConnection"]
+      "new_sqlite_classes": [
+        "BridgeSession"
+      ],
+      "deleted_classes": [
+        "DeviceConnection"
+      ]
     }
   ],
   "build": {
