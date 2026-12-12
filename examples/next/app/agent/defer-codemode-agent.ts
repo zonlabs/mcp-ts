@@ -7,7 +7,7 @@ import {
 import { experimental_codeModeTool } from "@ai-sdk/code-mode";
 import { McpManager } from "@mcp-ts/client";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
-import { createDeepSeek } from "@ai-sdk/deepseek";
+import { getAgentModel } from "./model";
 
 // ----------------------------------------------------------------------
 // 1. Agent Instructions
@@ -57,9 +57,7 @@ export async function createDeferCodeModeAgent(
     codemode_run: experimental_codeModeTool({ toolDiscovery: "conversation" }),
   };
 
-  const model = createDeepSeek({
-    apiKey: process.env.DEEPSEEK_API_KEY || "dummy-key",
-  })("deepseek-chat");
+  const model = getAgentModel();
 
   return new ToolLoopAgent({
     model,

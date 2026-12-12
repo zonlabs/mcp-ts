@@ -2,7 +2,7 @@ import { ToolLoopAgent, InferAgentUIMessage, stepCountIs } from "ai";
 import { McpManager } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client/shared";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
-import { createDeepSeek } from "@ai-sdk/deepseek";
+import { getAgentModel } from "./model";
 
 const { ToolRouter } = await import("@mcp-ts/client/shared");
 
@@ -104,7 +104,7 @@ export async function createMcpAgent(userId: string = process.env.NEXT_PUBLIC_MC
   const tools = await adapter.getTools();
 
   return new ToolLoopAgent({
-    model: createDeepSeek({ apiKey: process.env.DEEPSEEK_API_KEY })("deepseek-chat"),
+    model: getAgentModel(),
     instructions: INSTRUCTIONS,
     tools: tools as any,
     stopWhen: stepCountIs(20),
