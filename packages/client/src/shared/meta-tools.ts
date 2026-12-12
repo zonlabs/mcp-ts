@@ -17,6 +17,7 @@
 import type { Tool, CallToolResult } from "@modelcontextprotocol/client";
 import type { ToolRouter } from './tool-router.js';
 import type { IndexedTool, ToolLookupOptions } from './tool-index.js';
+import { isInputRequiredResult } from './types.js';
 
 // ---------------------------------------------------------------------------
 // Tool Definitions
@@ -501,6 +502,10 @@ export async function executeMetaTool(
 
       try {
         const result = await callToolFn(targetToolName, toolArgs, namespace);
+
+        if (isInputRequiredResult(result)) {
+          return result as unknown as CallToolResult;
+        }
 
         // Normalize result to text
         if (result && typeof result === 'object' && 'content' in result) {

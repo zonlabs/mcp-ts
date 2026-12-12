@@ -1,7 +1,13 @@
 import type { JSONSchema7 } from 'json-schema';
 import type { ToolSet } from 'ai';
 import { ToolRouter } from '../shared/tool-router.js';
-import type { BaseClient, BaseClientProvider, ToolClient, SessionInfo } from '../shared/types.js';
+import {
+    isInputRequiredResult,
+    type BaseClient,
+    type BaseClientProvider,
+    type SessionInfo,
+    type ToolClient,
+} from '../shared/types.js';
 import { executeMetaTool, isMetaTool } from '../shared/meta-tools.js';
 
 export interface AIAdapterOptions {
@@ -33,6 +39,13 @@ export interface AIAdapterOptions {
      */
     needsApproval?: (tool: any, args: any) => boolean | Promise<boolean>;
 
+    /**
+     * When true, forwards `{ allowInputRequired: true }` to `client.callTool(...)`
+     * so stateless 2026-07-28 `input_required` elicitation results are returned
+     * intact (with session/tool routing context in `_meta`) instead of throwing.
+     * @default false
+     */
+    allowInputRequired?: boolean;
 }
 
 /**
@@ -57,6 +70,96 @@ export class AIAdapter {
     }
 
     /**
+     * Attaches session/server/tool routing metadata to an `InputRequiredResult`
+     * so chat UIs can deterministically resume the originating session and tool.
+     */
+    private withInputRequiredMeta(
+        result: unknown,
+        context: { sessionId?: string; serverId?: string; toolName: string }
+    ): unknown {
+        if (!this.options.allowInputRequired || !isInputRequiredResult(result)) {
+            return result;
+        }
+        const existingMeta = (result as { _meta?: Record<string, unknown> })._meta;
+        return {
+            ...result,
+            _meta: {
+                ...(existingMeta ?? {}),
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+                ...(context.serverId ? { serverId: context.serverId } : {}),
+                toolName: context.toolName,
+            },
+        };
+    }
+
+    /**
+     * Executes an MCP tool call on a client, forwarding stateless `input_required`
+     * opt-in when enabled and tagging any returned elicitation with session/tool context.
+     */
+    private async executeClientTool(
+        client: BaseClient,
+        toolName: string,
+        args: any,
+        session?: SessionInfo
+    ): Promise<any> {
+        const result = this.options.allowInputRequired
+            ? await client.callTool(toolName, args, { allowInputRequired: true })
+            : await client.callTool(toolName, args);
+
+        return this.withInputRequiredMeta(result, {
+            sessionId: session?.sessionId,
+            serverId: session?.serverId,
+            toolName,
+        });
+    }
+
+    /**
+     * Executes a routed MCP tool call via ToolRouter, forwarding `allowInputRequired`
+     * when enabled and annotating any `InputRequiredResult` with session/tool context.
+     */
+    private async executeRoutedTool(
+        router: ToolRouter,
+        toolName: string,
+        args: Record<string, unknown>,
+        namespace?: string
+    ): Promise<any> {
+        const result = this.options.allowInputRequired
+            ? await router.callTool(toolName, args, namespace, { allowInputRequired: true })
+            : await router.callTool(toolName, args, namespace);
+
+        const indexedTool = this.options.allowInputRequired && isInputRequiredResult(result)
+            ? router.getToolSchema(toolName, namespace)
+            : undefined;
+
+        return this.withInputRequiredMeta(result, {
+            sessionId: indexedTool?.sessionId,
+            serverId: indexedTool?.serverId,
+            toolName,
+        });
+    }
+
+    /**
+     * Lists and maps tools from a single connected client into adapter descriptors.
+     */
+    private async collectClientTools(client: BaseClient): Promise<Array<{
+        tool: any;
+        session?: SessionInfo;
+        serverId?: string;
+        execute: (args: any) => Promise<any>;
+    }>> {
+        const res = await client.listTools();
+        const session = client.session;
+        const serverId = session?.serverId;
+
+        return (res.tools ?? []).map((tool) => ({
+            tool,
+            session,
+            serverId,
+            execute: (args: any) => this.executeClientTool(client, tool.name, args, session),
+        }));
+    }
+
+    /**
      * Fetches all MCP tools across client(s) with an execution handler.
      */
     private async fetchTools(): Promise<Array<{
@@ -75,16 +178,7 @@ export class AIAdapter {
                     if (!isConnected) return [];
 
                     try {
-                        const res = await client.listTools();
-                        const session = client.session;
-                        const serverId = session?.serverId;
-
-                        return (res.tools ?? []).map((tool) => ({
-                            tool,
-                            session,
-                            serverId,
-                            execute: (args: any) => client.callTool(tool.name, args),
-                        }));
+                        return await this.collectClientTools(client);
                     } catch (error) {
                         const serverId = client.session?.serverId ?? 'unknown';
                         console.error(`[AIAdapter] Failed to fetch tools from ${serverId}:`, error);
@@ -103,17 +197,7 @@ export class AIAdapter {
         }
 
         try {
-            const res = await client.listTools();
-            const session = client.session;
-            const serverId = session?.serverId;
-
-
-            return (res.tools ?? []).map((tool) => ({
-                tool,
-                session,
-                serverId,
-                execute: (args: any) => client.callTool(tool.name, args),
-            }));
+            return await this.collectClientTools(client);
         } catch (error) {
             console.error('[AIAdapter] Failed to list tools from client:', error);
             return [];
@@ -246,14 +330,15 @@ export class AIAdapter {
                                 tool.name,
                                 args,
                                 router,
-                                (name, toolArgs, targetNamespace) => router.callTool(name, toolArgs, targetNamespace)
+                                (name, toolArgs, targetNamespace) =>
+                                    this.executeRoutedTool(router, name, toolArgs, targetNamespace)
                             );
                             if (result) {
                                 return result;
                             }
                         }
 
-                        return await router.callTool(tool.name, args, namespace);
+                        return await this.executeRoutedTool(router, tool.name, args ?? {}, namespace);
                     },
                     needsApproval: this.options.needsApproval
                         ? (args: any) => this.options.needsApproval!(tool, args)

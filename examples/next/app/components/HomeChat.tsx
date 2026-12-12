@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useChat } from "@ai-sdk/react";
 import {
   DefaultChatTransport,
@@ -42,7 +43,15 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { RiRobot2Line } from "react-icons/ri";
 import type { ComponentType } from "react";
-import { McpAppRenderer, getMcpAppMetadata, type McpClient } from "@mcp-ts/client/react";
+import {
+  McpAppRenderer,
+  getMcpAppMetadata,
+  isInputRequiredResult,
+  type InputRequiredResult,
+  type InputResponses,
+  type McpClient,
+} from "@mcp-ts/client/react";
+import ElicitationPanel from "@/app/components/dashboard/ElicitationPanel";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -81,6 +90,7 @@ export default function HomeChat({
     status,
     sendMessage,
     messages,
+    setMessages,
     regenerate,
     stop,
     addToolApprovalResponse,
@@ -90,9 +100,76 @@ export default function HomeChat({
     sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
   });
 
+  const [submittingToolCalls, setSubmittingToolCalls] = useState<Record<string, boolean>>({});
+  const [elicitErrors, setElicitErrors] = useState<Record<string, string>>({});
+
   const isGenerating = status === "submitted" || status === "streaming";
   const last = messages[messages.length - 1];
   const showThinking = isGenerating && !assistantShowsProgress(last);
+
+  const handleElicitationSubmit = async (
+    messageId: string,
+    toolCallId: string,
+    sessionId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    inputRequired: InputRequiredResult,
+    inputResponses: InputResponses,
+  ) => {
+    if (!mcpClient || !sessionId || !toolName) return;
+    setSubmittingToolCalls((prev) => ({ ...prev, [toolCallId]: true }));
+    setElicitErrors((prev) => {
+      if (!(toolCallId in prev)) return prev;
+      const next = { ...prev };
+      delete next[toolCallId];
+      return next;
+    });
+
+    try {
+      const nextResult = await mcpClient.callTool(sessionId, toolName, args, {
+        allowInputRequired: true,
+        requestState: inputRequired.requestState,
+        inputResponses,
+      });
+
+      const nextOutput = isInputRequiredResult(nextResult)
+        ? {
+            ...nextResult,
+            _meta: {
+              ...((nextResult as { _meta?: Record<string, unknown> })._meta ?? {}),
+              sessionId,
+              toolName,
+            },
+          }
+        : nextResult;
+
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id !== messageId
+            ? msg
+            : {
+                ...msg,
+                parts: msg.parts.map((part) =>
+                  isToolUIPart(part) && part.toolCallId === toolCallId
+                    ? ({ ...part, state: "output-available", output: nextOutput } as typeof part)
+                    : part,
+                ),
+              },
+        ),
+      );
+
+      if (!isInputRequiredResult(nextResult)) {
+        await sendMessage();
+      }
+    } catch (err) {
+      setElicitErrors((prev) => ({
+        ...prev,
+        [toolCallId]: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setSubmittingToolCalls((prev) => ({ ...prev, [toolCallId]: false }));
+    }
+  };
 
   return (
     <div
@@ -318,6 +395,86 @@ export default function HomeChat({
                               </span>
                             ) : null}
                           </div>
+                        </div>
+                      );
+                    }
+
+                    // ── Stateless 2026-07-28 MCP Elicitation (input_required) ──
+                    if (
+                      toolPart.state === "output-available" &&
+                      isInputRequiredResult(toolPart.output)
+                    ) {
+                      const inputRequired = toolPart.output;
+                      const meta = (inputRequired as { _meta?: Record<string, unknown> })._meta;
+                      const metaSessionId =
+                        typeof meta?.sessionId === "string" ? meta.sessionId : "";
+                      const metaServerId =
+                        typeof meta?.serverId === "string" ? meta.serverId : "";
+                      const metaToolName =
+                        typeof meta?.toolName === "string" ? meta.toolName : "";
+
+                      const resolvedElicitToolName =
+                        metaToolName ||
+                        (isProxyCall ? String(input?.toolName ?? "") : "") ||
+                        targetToolInfo?.name ||
+                        frameToolName;
+
+                      const matchedConnection =
+                        (metaSessionId
+                          ? mcpClient?.connections.find((c) => c.sessionId === metaSessionId)
+                          : undefined) ??
+                        (metaServerId
+                          ? mcpClient?.connections.find((c) => c.serverId === metaServerId)
+                          : undefined) ??
+                        (targetServerId
+                          ? mcpClient?.connections.find(
+                              (c) =>
+                                c.serverId === targetServerId ||
+                                c.serverName === targetServerId,
+                            )
+                          : undefined) ??
+                        mcpClient?.connections.find((c) =>
+                          c.tools.some((t) => t.name === resolvedElicitToolName),
+                        );
+
+                      const resolvedSessionId =
+                        metaSessionId || matchedConnection?.sessionId || "";
+                      const proxyRawArgs = isProxyCall ? (input?.args ?? input?.arguments) : undefined;
+                      const resolvedArgs =
+                        isProxyCall &&
+                        proxyRawArgs &&
+                        typeof proxyRawArgs === "object" &&
+                        !Array.isArray(proxyRawArgs)
+                          ? (proxyRawArgs as Record<string, unknown>)
+                          : (input ?? {});
+
+                      const disabledReason =
+                        !mcpClient || !resolvedSessionId
+                          ? "Connect the MCP server session in the sidebar before submitting input."
+                          : isGenerating
+                            ? "Wait for the current response stream to finish before submitting."
+                            : undefined;
+
+                      return (
+                        <div key={index} className="mb-4">
+                          <ElicitationPanel
+                            title={resolvedElicitToolName}
+                            inputRequired={inputRequired}
+                            isSubmitting={Boolean(submittingToolCalls[toolPart.toolCallId])}
+                            disabledReason={disabledReason}
+                            errorMessage={elicitErrors[toolPart.toolCallId]}
+                            onSubmit={(inputResponses) => {
+                              void handleElicitationSubmit(
+                                m.id,
+                                toolPart.toolCallId,
+                                resolvedSessionId,
+                                resolvedElicitToolName,
+                                resolvedArgs,
+                                inputRequired,
+                                inputResponses,
+                              );
+                            }}
+                          />
                         </div>
                       );
                     }

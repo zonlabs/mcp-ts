@@ -1,6 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import {
+  isInputRequiredResult,
+  type InputRequiredCallOptions,
+  type InputResponses,
+} from "@mcp-ts/client/react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import ElicitationPanel from "./ElicitationPanel";
 
 interface ToolExecutorProps {
   selectedTool: {
@@ -23,6 +29,7 @@ interface ToolExecutorProps {
     sessionId: string,
     toolName: string,
     toolArgs: string,
+    options?: InputRequiredCallOptions,
   ) => Promise<unknown>;
   isExecuting: boolean;
   toolResult: unknown;
@@ -37,11 +44,9 @@ export default function ToolExecutor({
 }: ToolExecutorProps) {
   const [toolArgs, setToolArgs] = useState("{}");
 
-  useEffect(() => {
-    if (selectedTool) {
-      setToolArgs("{}");
-    }
-  }, [selectedTool]);
+  const inputRequired = isInputRequiredResult(externalToolResult)
+    ? externalToolResult
+    : null;
 
   const handleExecute = () => {
     if (!selectedTool) return;
@@ -56,7 +61,7 @@ export default function ToolExecutor({
       }}
     >
       <DialogContent
-        className="max-h-[min(90vh,520px)] gap-4 overflow-y-auto sm:max-w-lg"
+        className="max-h-[min(90vh,620px)] gap-4 overflow-y-auto sm:max-w-lg"
         showCloseButton
       >
         {selectedTool ? (
@@ -66,7 +71,9 @@ export default function ToolExecutor({
                 {selectedTool.toolName}
               </DialogTitle>
               <DialogDescription>
-                Edit JSON arguments and run the tool on this session.
+                {inputRequired
+                  ? "The MCP server requested additional input to continue."
+                  : "Edit JSON arguments and run the tool on this session."}
               </DialogDescription>
             </DialogHeader>
 
@@ -83,12 +90,24 @@ export default function ToolExecutor({
                   value={toolArgs}
                   onChange={(e) => setToolArgs(e.target.value)}
                   placeholder='{"key": "value"}'
-                  className="min-h-[140px] font-mono text-xs"
+                  className="min-h-[110px] font-mono text-xs"
                   disabled={isExecuting}
                 />
               </div>
 
-              {externalToolResult != null ? (
+              {inputRequired ? (
+                <ElicitationPanel
+                  inputRequired={inputRequired}
+                  isSubmitting={isExecuting}
+                  onSubmit={(inputResponses: InputResponses) => {
+                    void onExecute(selectedTool.sessionId, selectedTool.toolName, toolArgs, {
+                      allowInputRequired: true,
+                      requestState: inputRequired.requestState,
+                      inputResponses,
+                    });
+                  }}
+                />
+              ) : externalToolResult != null ? (
                 <div
                   className={`rounded-lg border px-3 py-2 text-xs ${
                     typeof externalToolResult === "object" &&
@@ -112,29 +131,42 @@ export default function ToolExecutor({
             </div>
 
             <DialogFooter className="gap-2 border-0 bg-transparent p-0 sm:justify-end">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={onClose}
-                disabled={isExecuting}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                onClick={handleExecute}
-                disabled={isExecuting}
-                className="gap-2"
-              >
-                {isExecuting ? (
-                  <>
-                    <Spinner className="size-3.5" />
-                    Running…
-                  </>
-                ) : (
-                  "Run tool"
-                )}
-              </Button>
+              {inputRequired ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onClose}
+                  disabled={isExecuting}
+                >
+                  Close
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={onClose}
+                    disabled={isExecuting}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={handleExecute}
+                    disabled={isExecuting}
+                    className="gap-2"
+                  >
+                    {isExecuting ? (
+                      <>
+                        <Spinner className="size-3.5" />
+                        Running…
+                      </>
+                    ) : (
+                      "Run tool"
+                    )}
+                  </Button>
+                </>
+              )}
             </DialogFooter>
           </>
         ) : null}

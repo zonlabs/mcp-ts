@@ -38,6 +38,8 @@ import {
   UrlElicitationRequiredError,
 } from '../src/server/index';
 import type { InputRequiredResult } from '../src/shared/types';
+import { AIAdapter } from '../src/adapters/ai-adapter';
+import { ToolRouter } from '../src/shared/tool-router';
 import { _setStorageInstanceForTesting, sessions } from '../src/server/storage';
 import { MemoryStorageBackend } from '../src/server/storage/memory-backend';
 
@@ -1116,5 +1118,87 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       allowInputRequired: true,
     });
     expect(isInputRequiredResult(resRound1)).toBe(true);
+  });
+
+  test('AIAdapter forwards allowInputRequired option and annotates _meta routing context', async () => {
+    const calls: Array<{ name: string; args: unknown; options?: unknown }> = [];
+    const inputRequiredPayload: InputRequiredResult = {
+      resultType: 'input_required',
+      inputRequests: {
+        token: {
+          method: 'elicitation/create',
+          params: {
+            mode: 'form',
+            message: 'Enter token',
+            requestedSchema: { type: 'object', properties: { value: { type: 'string' } } },
+          },
+        },
+      },
+      requestState: 'state-ai-1',
+    };
+
+    const fakeClient: any = {
+      session: { sessionId: 'sess_ai_1', serverId: 'srv_ai', serverName: 'AI Server' },
+      isConnected: () => true,
+      listTools: async () => ({
+        tools: [
+          {
+            name: 'deploy',
+            description: 'Deploy release',
+            inputSchema: { type: 'object', properties: { env: { type: 'string' } } },
+          },
+        ],
+      }),
+      callTool: async (name: string, args: unknown, options?: unknown) => {
+        calls.push({ name, args, options });
+        return options && (options as any).allowInputRequired ? inputRequiredPayload : { ok: true };
+      },
+    };
+
+    // Default behavior omits options argument
+    const defaultTools = await AIAdapter.getTools(fakeClient, { deferLoading: true });
+    const defaultOutput = await (defaultTools.deploy as any).execute({ env: 'staging' });
+    expect(calls[0]).toEqual({ name: 'deploy', args: { env: 'staging' }, options: undefined });
+    expect(defaultOutput).toEqual({ ok: true });
+
+    // Opt-in forwards { allowInputRequired: true } and tags _meta with session/tool routing context
+    const elicitTools = await AIAdapter.getTools(fakeClient, {
+      deferLoading: true,
+      allowInputRequired: true,
+    });
+    const elicitOutput = await (elicitTools.deploy as any).execute({ env: 'prod' });
+    expect(calls[1]).toEqual({
+      name: 'deploy',
+      args: { env: 'prod' },
+      options: { allowInputRequired: true },
+    });
+    expect(isInputRequiredResult(elicitOutput)).toBe(true);
+    expect(elicitOutput._meta).toEqual({
+      sessionId: 'sess_ai_1',
+      serverId: 'srv_ai',
+      toolName: 'deploy',
+    });
+
+    // Also verify ToolRouter direct calls and mcp_execute_tool preserve InputRequiredResult + _meta
+    const router = new ToolRouter(fakeClient, { maxTools: 0 });
+    const routedTools = await AIAdapter.getTools(fakeClient, {
+      toolRouter: router,
+      allowInputRequired: true,
+    });
+    const proxyOutput = await (routedTools.mcp_execute_tool as any).execute({
+      toolName: 'deploy',
+      args: { env: 'canary' },
+    });
+    expect(calls[2]).toEqual({
+      name: 'deploy',
+      args: { env: 'canary' },
+      options: { allowInputRequired: true },
+    });
+    expect(isInputRequiredResult(proxyOutput)).toBe(true);
+    expect(proxyOutput._meta).toEqual({
+      sessionId: 'sess_ai_1',
+      serverId: 'srv_ai',
+      toolName: 'deploy',
+    });
   });
 });

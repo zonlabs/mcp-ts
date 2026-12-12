@@ -1,8 +1,8 @@
 import { ToolLoopAgent, InferAgentUIMessage, stepCountIs } from "ai";
-import { McpManager } from "@mcp-ts/client";
+import { McpManager, isInputRequiredResult } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client/shared";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
-import { createDeepSeek } from "@ai-sdk/deepseek";
+import { getAgentModel } from "./model";
 
 const { ToolRouter } = await import("@mcp-ts/client/shared");
 
@@ -28,6 +28,12 @@ function getMcpManager(userId: string): McpManager {
   let connection = mcpManagerCache.get(userId);
   if (!connection) {
     connection = new McpManager(userId, {
+      client: {
+        capabilities: {
+          elicitation: { form: {}, url: {} },
+        },
+        inputRequired: { autoFulfill: false },
+      },
       onObservabilityEvent: (event: McpObservabilityEvent) => {
         // One handler for everything — DB reads/writes, client lifecycle, per-session progress.
         // Use event.type to filter: 'db:read' | 'db:write' | 'connect' | etc.
@@ -98,13 +104,14 @@ export async function createMcpAgent(userId: string = process.env.NEXT_PUBLIC_MC
   const router = new ToolRouter(connection, { maxTools: 5 });
   const adapter = new AIAdapter(connection, {
     toolRouter: router,
+    allowInputRequired: true,
     needsApproval: (tool, args) => requiresApproval(tool, args, router),
   });
 
   const tools = await adapter.getTools();
 
   return new ToolLoopAgent({
-    model: createDeepSeek({ apiKey: process.env.DEEPSEEK_API_KEY })("deepseek-chat"),
+    model: getAgentModel(),
     instructions: INSTRUCTIONS,
     tools: tools as any,
     stopWhen: stepCountIs(20),

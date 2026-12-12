@@ -6,6 +6,12 @@ export const runtime = "nodejs";
 const handler = createNextMcpHandler({
   clientDefaults: {
     clientName: "next-example",
+    client: {
+      capabilities: {
+        elicitation: { form: {}, url: {} },
+      },
+      inputRequired: { autoFulfill: false },
+    },
   },
 });
 
