@@ -42,6 +42,9 @@ export function normalizeMcpToolResult(result: unknown): unknown {
 
   const envelope = result as McpCallToolEnvelope;
   if (envelope.structuredContent !== undefined) {
+    if (envelope.isError === true) {
+      return { content: envelope.structuredContent, isError: true };
+    }
     return envelope.structuredContent;
   }
 
