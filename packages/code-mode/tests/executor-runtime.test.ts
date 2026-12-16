@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { createCodeModeRuntime } from "../dist/index.js";
+import { createCodeModeRuntime, mcpServer } from "../dist/index.js";
 
 async function executeWithProviderGlobals(code: string, providers: any[]) {
   const names = providers.map((provider) => provider.name);
@@ -52,6 +52,37 @@ test("executor runtime exposes tools as provider namespaces and records calls", 
   assert.equal(result.toolCalls[0].toolName, "search_issues");
   assert.equal(result.toolCalls[0].ok, true);
   assert.match(executorCalls[0].code, /github/);
+});
+
+test("structured MCP errors fail the call while successful data stays unwrapped", async () => {
+  const server = mcpServer("docs", {
+    listTools: async () => ({ tools: [{ name: "search", inputSchema: { type: "object" } }] }),
+    callTool: async (_, args) => args.query
+      ? { content: [], structuredContent: { items: [1, 2] } }
+      : { content: [], structuredContent: { message: "missing query", code: 400 }, isError: true },
+  });
+  const runtime = await createCodeModeRuntime({
+    runtime: "executor",
+    executor: {
+      async execute(code, providers) {
+        return { result: await executeWithProviderGlobals(code, providers), logs: [] };
+      },
+    },
+    servers: [server],
+  });
+
+  const result = await runtime.run(`
+    const failure = await callTool("docs", "search", {});
+    return [failure, await docs.search({ query: "example" })];
+  `);
+
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.value, [
+    { content: { message: "missing query", code: 400 }, isError: true },
+    { items: [1, 2] },
+  ]);
+  assert.deepEqual(result.toolCalls.map(call => call.ok), [false, true]);
+  assert.equal(result.toolCalls[0].error, "missing query");
 });
 
 test("executor runtime keeps progressive discovery aliases disabled", async () => {

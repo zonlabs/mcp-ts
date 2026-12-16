@@ -110,6 +110,13 @@ Scripts running inside the sandbox have access to:
 - `console`: Standard console logging (`log`, `info`, `warn`, `error`) redirected to host-managed logs.
 - **Hierarchical Namespaces**: E.g. `github.list_pull_requests(args)` generated dynamically from your registered sources.
 
+For servers registered with `mcpServer` or `mcpServers`, `callTool` and namespace
+calls return `structuredContent` directly when a successful reply includes it.
+When a structured reply sets `isError: true`, the script receives
+`{ content: structuredContent, isError: true }`
+and the call is recorded with `ok: false`. Use `callToolRaw` to inspect the original
+MCP response, including any accompanying text.
+
 > [!WARNING]
 > The sandbox does not have access to Node.js system globals (e.g. `process`, `fs`), HTTP network libraries, or Node module loading (`require`, `import`).
 
