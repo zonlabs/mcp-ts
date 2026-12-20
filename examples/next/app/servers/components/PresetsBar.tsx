@@ -45,6 +45,14 @@ export const PRESETS: PresetServer[] = [
     },
     metadata: { category: "developer-tools", provider: "github" },
   },
+  {
+    name: "Health Vietnam",
+    url: "https://healthvietnam.com/mcp",
+    description:
+      "Evidence-based medical guides and 41 WHO Asia-Pacific clinical calculators (read-only, zero-PHI)",
+    auth: { type: "none" },
+    metadata: { category: "knowledge", provider: "health-vietnam" },
+  },
 ];
 
 interface PresetsBarProps {
