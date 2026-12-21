@@ -21,6 +21,13 @@ import {
   fetchWithinUrlPolicy,
   validateUrlPolicy,
 } from './url-policy.js';
+import { filterToolsByPolicy } from '../storage/tool-policy.js';
+import {
+  composeToolCallMiddleware,
+  toolPolicyMiddleware,
+  type ToolCallContext,
+  type ToolCallMiddleware,
+} from './tool-call-middleware.js';
 import { isTransportNotImplemented } from './errors.js';
 import { Emitter, type McpConnectionEvent, type McpObservabilityEvent, type McpConnectionState } from '../../shared/events.js';
 import { UnauthorizedError } from '../../shared/errors.js';
@@ -225,6 +232,11 @@ export interface MCPOAuthClientOptions {
    */
   urlPolicy?: UrlPolicy | false;
   /**
+   * Composable middlewares applied to every `callTool()` invocation
+   * (executed inside the built-in `toolPolicyMiddleware`).
+   */
+  middlewares?: readonly ToolCallMiddleware[];
+  /**
    * Maximum completed OAuth / step-up authorization rounds allowed per scope set within
    * the sliding window before failing to break infinite auth loops.
    * @default 3
@@ -286,6 +298,7 @@ export class McpClient {
   private _restoredListSubscription: McpSubscription | undefined;
   private _persistedStatus: SessionStatus | undefined;
   private _store!: SessionStore;
+  private readonly middlewares: readonly ToolCallMiddleware[];
 
   /** Event emitters for connection lifecycle */
   private readonly _onConnectionEvent = new Emitter<McpConnectionEvent>();
@@ -331,6 +344,10 @@ export class McpClient {
       this.oauthProvider = options.oauthProvider;
     }
 
+    this.middlewares = [
+      toolPolicyMiddleware,
+      ...(options.middlewares ?? []),
+    ];
     this.client = this.createSdkClient();
   }
 
@@ -1338,11 +1355,8 @@ export class McpClient {
   /**
    * Lists all available tools from the connected MCP server without emitting
    * discovery events. The result is cached in memory for the lifetime of the
-   * connection — subsequent callers (e.g. `gateway.listTools()` running right
+   * connection — subsequent callers (e.g. `listTools({ filtered: true })` running right
    * after `fetchTools()`) pay zero extra network cost.
-   *
-   * Gateways use this to apply a tool-access policy before publishing the
-   * filtered list to agents or UI state.
    *
    * @returns The full list of tools from the remote server (cached after first call).
    * @throws {Error} When the client is not connected or the request times out.
@@ -1466,11 +1480,18 @@ export class McpClient {
    * @returns List of tools with their schemas and descriptions
    * @throws {Error} When client is not connected
    */
-  async listTools(): Promise<ListToolsResult> {
+  async listTools(options?: { filtered?: boolean }): Promise<ListToolsResult> {
     this.emitStateChange('DISCOVERING');
 
     try {
-      const tools = await this.fetchTools();
+      const rawTools = await this.fetchTools();
+      let tools = rawTools;
+      if (options?.filtered) {
+        const session = await this._store.get(this.config.userId, this.config.sessionId);
+        if (session?.toolPolicy) {
+          tools = filterToolsByPolicy(rawTools, session.toolPolicy, this.config.serverId ?? session.serverId);
+        }
+      }
 
       this.emitStateChange('READY');
       this.emitProgress(`Discovered ${tools.length} tools`);
@@ -1518,19 +1539,43 @@ export class McpClient {
   async callTool(
     toolName: string,
     toolArgs: Record<string, unknown>,
-    options: InputRequiredCallOptions & { allowInputRequired?: false },
+    options: InputRequiredCallOptions & { allowInputRequired?: false; bypassPolicy?: boolean },
   ): Promise<CallToolResult>;
   async callTool(
     toolName: string,
     toolArgs: Record<string, unknown>,
-    options: InputRequiredCallOptions,
+    options: InputRequiredCallOptions & { bypassPolicy?: boolean },
   ): Promise<CallToolResult | InputRequiredResult>;
   async callTool(
     toolName: string,
     toolArgs: Record<string, unknown>,
-    options?: InputRequiredCallOptions,
+    options?: InputRequiredCallOptions & { bypassPolicy?: boolean },
   ): Promise<CallToolResult | InputRequiredResult> {
     const validatedOptions = validateInputRequiredOptions(options);
+    const session = (await this._store.get(this.config.userId, this.config.sessionId)) ?? undefined;
+    const ctx: ToolCallContext = {
+      userId: this.config.userId,
+      sessionId: this.config.sessionId,
+      serverId: this.config.serverId ?? session?.serverId,
+      session,
+      toolName,
+      args: toolArgs,
+      options: validatedOptions,
+      bypassPolicy: options?.bypassPolicy,
+    };
+
+    const execute = composeToolCallMiddleware(
+      this.middlewares,
+      (finalCtx) => this.executeToolCall(finalCtx),
+    );
+
+    return await execute(ctx);
+  }
+
+  private async executeToolCall(
+    ctx: ToolCallContext,
+  ): Promise<CallToolResult | InputRequiredResult> {
+    const { toolName, args: toolArgs, options: validatedOptions } = ctx;
     const params = this.applyInputRequiredParams(
       {
         name: toolName,
