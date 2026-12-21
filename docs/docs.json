@@ -77,7 +77,8 @@
             "pages": [
               "examples",
               "examples/build-mcp-agent",
-              "examples/connect-floo"
+              "examples/connect-floo",
+              "examples/connect-health-vietnam"
             ]
           },
           {
