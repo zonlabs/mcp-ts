@@ -64,8 +64,9 @@ import {
   isToolAllowed,
   normalizeToolPolicyForUpdate,
   validateToolPolicyAgainstTools,
+  filterToolsByPolicy,
 } from '../storage/tool-policy.js';
-import { createToolPolicyGateway } from '../mcp/tool-policy-gateway.js';
+import type { ToolCallMiddleware } from '../mcp/tool-call-middleware.js';
 import { runWithCodeVerifierState, type DpopProviderOption } from '../mcp/storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from '../mcp/url-policy.js';
 
@@ -129,6 +130,8 @@ export interface SSEHandlerOptions {
    * Pass a custom `UrlPolicy` or `false` to disable.
    */
   urlPolicy?: UrlPolicy | false;
+  /** Composable middlewares applied to every `tools/call` on managed `McpClient` instances. */
+  middlewares?: readonly ToolCallMiddleware[];
 }
 
 // ---------------------------------------------------------------------------
@@ -516,6 +519,7 @@ export class SSEConnectionManager {
       clientInformation,
       sessionStore: this.observedStore,
       urlPolicy:    this.options.urlPolicy,
+      middlewares:  this.options.middlewares,
       metadata:     params.metadata,
       ...metadata,
       ...(params.clientMetadataUrl ? { clientMetadataUrl: params.clientMetadataUrl } : {}),
@@ -594,6 +598,7 @@ export class SSEConnectionManager {
       cachedCredentials: existing ? { tokens: existing.tokens ?? undefined } : undefined,
       sessionStore: this.observedStore,
       urlPolicy:    this.options.urlPolicy,
+      middlewares:  this.options.middlewares,
       metadata:     params.metadata ?? existing?.metadata,
       client: mergeMcpSdkClientOptions(existing?.serverOptions?.client, metadata.client),
       ...(existing?.serverOptions?.clientMetadataUrl ? { clientMetadataUrl: existing.serverOptions.clientMetadataUrl } : {}),
@@ -709,9 +714,17 @@ export class SSEConnectionManager {
    */
   private async listTools(params: SessionParams): Promise<ListToolsRpcResult> {
     const client = await this.getOrCreateClient(params.sessionId);
-    const gateway = createToolPolicyGateway(this.userId, params.sessionId, client);
-    const result = await gateway.listTools({ filtered: true });
-    return { tools: result.tools };
+    const result = await client.listTools({ filtered: true });
+    if (client instanceof McpClient) {
+      return { tools: result.tools };
+    }
+    const session = await sessions.get(this.userId, params.sessionId);
+    const serverId = client.session?.serverId ?? session?.serverId;
+    return {
+      tools: session?.toolPolicy
+        ? filterToolsByPolicy(result.tools, session.toolPolicy, serverId)
+        : result.tools,
+    };
   }
 
   /**
@@ -732,9 +745,7 @@ export class SSEConnectionManager {
     validateToolPolicyAgainstTools(policy, allTools, session.serverId);
     await sessions.update(this.userId, params.sessionId, { toolPolicy: policy });
 
-    const filtered = createToolPolicyGateway(
-      this.userId, params.sessionId, client,
-    ).filterTools({ ...session, toolPolicy: policy }, allTools);
+    const filtered = filterToolsByPolicy(allTools, policy, client.session?.serverId ?? session.serverId);
 
     return { success: true, toolPolicy: policy, tools: filtered, toolCount: filtered.length };
   }
@@ -774,16 +785,16 @@ export class SSEConnectionManager {
    * Proxies a tool invocation to the remote MCP server.
    *
    * Resolves (or creates) the transport for the given session, runs the call
-   * through the tool-policy gateway, and injects `sessionId` into the result
-   * metadata so the client can route the response without scanning all sessions.
+   * through the client's middleware and tool-policy pipeline, and injects
+   * `sessionId` into the result metadata so the client can route the response
+   * without scanning all sessions.
    */
   private async callTool(params: CallToolParams): Promise<CallToolResult | InputRequiredResult> {
     const client = await this.getOrCreateClient(params.sessionId);
     const inputOptions = this.extractInputRequiredOptions(params);
-    const gateway = createToolPolicyGateway(this.userId, params.sessionId, client);
     const result = inputOptions
-      ? await gateway.callTool(params.toolName, params.toolArgs, inputOptions)
-      : await gateway.callTool(params.toolName, params.toolArgs);
+      ? await client.callTool(params.toolName, params.toolArgs, inputOptions)
+      : await client.callTool(params.toolName, params.toolArgs);
 
     return { ...result, _meta: { ...(result._meta ?? {}), sessionId: params.sessionId } };
   }
@@ -991,6 +1002,7 @@ export class SSEConnectionManager {
         : {}),
       sessionStore:  this.observedStore,
       urlPolicy:     this.options.urlPolicy,
+      middlewares:   this.options.middlewares,
       metadata:      session.metadata,
       client: mergeMcpSdkClientOptions(session.serverOptions?.client, metadata?.client),
     });
@@ -1055,8 +1067,7 @@ export class SSEConnectionManager {
    * Discovers all capabilities (tools, prompts, resources, resource templates)
    * from the remote MCP server and emits a single `capabilities_discovered` event.
    *
-   * Tools are passed through the tool-policy gateway so the emitted list
-   * respects the session's allow/deny policy.
+   * Tools are filtered by the session's allow/deny policy before emission.
    */
   private async discoverAllCapabilities(
     sessionId: string,
@@ -1067,8 +1078,7 @@ export class SSEConnectionManager {
 
     const rawCaps = await client.discoverCapabilities();
 
-    const gateway = createToolPolicyGateway(this.userId, sessionId, client);
-    const filteredResult = await gateway.listTools();
+    const filteredResult = await client.listTools({ filtered: true });
 
     this.sendEvent({
       type: 'capabilities_discovered',
