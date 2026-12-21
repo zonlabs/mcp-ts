@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
+import { mcpServer } from "../dist/index.js";
 
 const hasIsolatedVm = await import("isolated-vm").then(
   () => true,
@@ -89,11 +90,7 @@ function fakeMcpEnvelopeSource(id = "docs") {
   const calls: any[] = [];
   return {
     calls,
-    source: {
-      id,
-      name: id,
-      serverId: id,
-      serverName: id,
+    source: mcpServer(id, {
       listTools: async () => ({
         tools: [
           {
@@ -174,7 +171,7 @@ function fakeMcpEnvelopeSource(id = "docs") {
         }
         throw new Error(`Unknown tool ${name}`);
       }
-    }
+    })
   };
 }
 
