@@ -37,11 +37,6 @@ export {
   type ToolPolicyInput,
 } from './storage/tool-policy.js';
 export {
-  createToolPolicyGateway,
-  ToolPolicyGateway,
-  type ToolPolicyGatewayOptions,
-} from './mcp/tool-policy-gateway.js';
-export {
   toolPolicyMiddleware,
   composeToolCallMiddleware,
   type ToolCallContext,
@@ -112,6 +107,8 @@ export interface ClientOptions {
   dpop?: McpServersResourceOptions['dpop'];
   /** Outbound URL / SSRF policy enforced on server URLs, OAuth discovery, and redirect hops. */
   urlPolicy?: McpServersResourceOptions['urlPolicy'];
+  /** Composable middlewares applied to every `tools/call` on managed `McpClient` instances. */
+  middlewares?: McpServersResourceOptions['middlewares'];
 }
 
 /**
@@ -130,6 +127,7 @@ export class Client {
       scopeForRefresh: options.scopeForRefresh,
       dpop: options.dpop,
       urlPolicy: options.urlPolicy,
+      middlewares: options.middlewares,
     });
   }
 }

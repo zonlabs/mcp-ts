@@ -4,7 +4,6 @@ import type { DpopProviderOption } from './storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from './url-policy.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
 import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
-import { createToolPolicyGateway } from './tool-policy-gateway.js';
 import type { ToolCallMiddleware } from './tool-call-middleware.js';
 import { ToolPolicyError } from '../../shared/errors.js';
 
@@ -102,7 +101,7 @@ export interface McpManagerOptions {
 
     /**
      * Composable middlewares applied to every `tools/call` routed through
-     * managed `ToolPolicyGateway` clients (executed inside the built-in
+     * managed `McpClient` instances (executed inside the built-in
      * `toolPolicyMiddleware`).
      */
     middlewares?: readonly ToolCallMiddleware[];
@@ -208,12 +207,7 @@ export class McpManager implements BaseClientProvider {
      * or to route a tool call to the right client by `serverId`.
      */
     getClients(): BaseClient[] {
-        const gatewayOptions = this.options.middlewares?.length
-            ? { middlewares: this.options.middlewares }
-            : undefined;
-        return this.clients.map((client) =>
-            createToolPolicyGateway(this.userId, client.session.sessionId, client, gatewayOptions)
-        );
+        return [...this.clients];
     }
 
     /**
@@ -456,6 +450,7 @@ export class McpManager implements BaseClientProvider {
                     scopeForRefresh: this.options.scopeForRefresh,
                     dpop: this.options.dpop,
                     urlPolicy: this.options.urlPolicy,
+                    middlewares: this.options.middlewares,
                     clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
                     hasSession: true,
                     sessionStatus: session.status,

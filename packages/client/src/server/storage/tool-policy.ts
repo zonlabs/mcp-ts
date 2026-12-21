@@ -135,7 +135,7 @@ export function isToolAllowed(policy: ToolPolicy | undefined, toolName: string, 
 /**
  * Asserts that a tool call is permitted under the current session policy.
  * Throws a descriptive error if the tool is blocked — call this inside
- * `ToolPolicyGateway.callTool` before proxying the request to the remote server.
+ * `McpClient.callTool` (via `toolPolicyMiddleware`) before proxying the request to the remote server.
  *
  * @param policy   - The active tool policy, or `undefined` for unrestricted access.
  * @param toolName - The tool being invoked.

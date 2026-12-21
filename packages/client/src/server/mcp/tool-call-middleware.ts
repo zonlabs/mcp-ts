@@ -20,10 +20,11 @@ export interface ToolCallContext {
     readonly userId: string;
     readonly sessionId: string;
     readonly serverId?: string;
-    readonly session: Session;
+    readonly session?: Session;
     readonly toolName: string;
     readonly args: Record<string, unknown>;
     readonly options?: InputRequiredCallOptions;
+    readonly bypassPolicy?: boolean;
 }
 
 /**
@@ -52,7 +53,9 @@ export type ToolCallMiddleware = (
  * Throws `ToolPolicyError` when the tool is blocked.
  */
 export const toolPolicyMiddleware: ToolCallMiddleware = async (ctx, next) => {
-    assertToolAllowed(ctx.session.toolPolicy, ctx.toolName, ctx.serverId ?? ctx.session.serverId);
+    if (!ctx.bypassPolicy) {
+        assertToolAllowed(ctx.session?.toolPolicy, ctx.toolName, ctx.serverId ?? ctx.session?.serverId);
+    }
     return await next(ctx);
 };
 
