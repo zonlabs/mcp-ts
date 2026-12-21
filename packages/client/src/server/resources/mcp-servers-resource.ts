@@ -59,7 +59,9 @@ import {
   toSession,
   toSessionPatch,
 } from './transformers.js';
-import { assertToolAllowed, filterToolsByPolicy } from '../storage/tool-policy.js';
+import { filterToolsByPolicy } from '../storage/tool-policy.js';
+import type { ToolCallMiddleware } from '../mcp/tool-call-middleware.js';
+import { ToolPolicyError } from '../../shared/errors.js';
 
 
 export interface McpServersResourceOptions {
@@ -76,6 +78,8 @@ export interface McpServersResourceOptions {
   dpop?: DpopProviderOption;
   /** Outbound URL / SSRF policy enforced on server URLs, OAuth discovery, and redirect hops. */
   urlPolicy?: UrlPolicy | false;
+  /** Composable middlewares applied to every `tools/call` on managed `McpClient` instances. */
+  middlewares?: readonly ToolCallMiddleware[];
 }
 
 /**
@@ -90,6 +94,7 @@ export class McpServersResource {
   private readonly scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   private readonly dpop?: DpopProviderOption;
   private readonly urlPolicy?: UrlPolicy | false;
+  private readonly middlewares?: readonly ToolCallMiddleware[];
   private readonly clientPool = new Map<string, McpClient>();
 
   constructor(options: McpServersResourceOptions = {}) {
@@ -103,6 +108,7 @@ export class McpServersResource {
     this.scopeForRefresh = options.scopeForRefresh;
     this.dpop = options.dpop;
     this.urlPolicy = options.urlPolicy;
+    this.middlewares = options.middlewares;
   }
 
   private getEffectiveUrlPolicy(): UrlPolicy | undefined {
@@ -143,6 +149,7 @@ export class McpServersResource {
       scopeForRefresh: this.scopeForRefresh,
       dpop: this.dpop,
       urlPolicy: this.urlPolicy,
+      middlewares: this.middlewares,
       sessionStatus: session.status,
       sessionStore: this.storage,
       ...overrides,
@@ -633,27 +640,28 @@ export class McpServersResource {
     if (session.enabled === false) {
       throw new Error(`MCP server "${params.serverId}" is disabled`);
     }
-    if (!params.bypassPolicy && session.toolPolicy) {
-      assertToolAllowed(session.toolPolicy, params.toolName, session.serverId);
-    }
     const client = await this.getClient(params.userId, params.serverId);
-    const inputOptions =
+    const callOptions =
       params.allowInputRequired !== undefined ||
         params.inputResponses !== undefined ||
-        params.requestState !== undefined
+        params.requestState !== undefined ||
+        params.bypassPolicy !== undefined
         ? {
-          allowInputRequired: params.allowInputRequired,
-          inputResponses: params.inputResponses,
-          requestState: params.requestState,
+          ...(params.allowInputRequired !== undefined ? { allowInputRequired: params.allowInputRequired } : {}),
+          ...(params.inputResponses !== undefined ? { inputResponses: params.inputResponses } : {}),
+          ...(params.requestState !== undefined ? { requestState: params.requestState } : {}),
+          ...(params.bypassPolicy !== undefined ? { bypassPolicy: params.bypassPolicy } : {}),
         }
         : undefined;
     try {
-      return inputOptions
-        ? await client.callTool(params.toolName, params.args ?? {}, inputOptions)
+      return callOptions
+        ? await client.callTool(params.toolName, params.args ?? {}, callOptions)
         : await client.callTool(params.toolName, params.args ?? {});
     } catch (err) {
-      // On error, evict the pooled client so next call reconnects cleanly
-      this.clientPool.delete(this.getClientKey(params.userId, session.sessionId));
+      if (!(err instanceof ToolPolicyError)) {
+        // On transport/execution error, evict the pooled client so next call reconnects cleanly
+        this.clientPool.delete(this.getClientKey(params.userId, session.sessionId));
+      }
       throw err;
     }
   }
@@ -807,4 +815,3 @@ export class McpServersResource {
     return await client.readSkillDirectory(params.uri);
   }
 }
-
