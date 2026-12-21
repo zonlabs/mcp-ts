@@ -3,6 +3,12 @@ import type { ToolClient, SessionInfo, InputRequiredCallOptions } from '../../sh
 import { sessions } from '../storage/index.js';
 import type { Session } from '../storage/types.js';
 import { assertToolAllowed, filterToolsByPolicy } from '../storage/tool-policy.js';
+import {
+    composeToolCallMiddleware,
+    toolPolicyMiddleware,
+    type ToolCallContext,
+    type ToolCallMiddleware,
+} from './tool-call-middleware.js';
 
 /**
  * Internal shape expected from the underlying MCP client.
@@ -15,22 +21,35 @@ type RawToolClient = ToolClient & {
     callTool(name: string, args: Record<string, unknown>, options?: InputRequiredCallOptions): Promise<CallToolResult | InputRequiredResult>;
 };
 
+export interface ToolPolicyGatewayOptions {
+    /**
+     * Additional middlewares executed inside `toolPolicyMiddleware` on every
+     * `tools/call` invocation (first middleware is outermost among user middlewares).
+     */
+    middlewares?: readonly ToolCallMiddleware[];
+}
+
 /**
- * A thin policy-enforcement layer that wraps a raw `MCPClient`.
+ * Policy-enforcement and middleware gateway that wraps a raw `McpClient`.
  *
- * Every public method on this class loads the current session's `toolPolicy`
- * from the session store and uses it to filter or guard tool access before
- * delegating to the underlying client.
- *
- * This keeps security logic in one place and prevents agents from calling
- * tools that a user has explicitly blocked via the management UI.
+ * Every `callTool` invocation runs through a unified onion middleware pipeline
+ * with `toolPolicyMiddleware` fixed as the outermost layer so downstream
+ * middleware can never bypass session `toolPolicy` or swallow policy denials.
  */
 export class ToolPolicyGateway implements ToolClient {
+    private readonly middlewares: readonly ToolCallMiddleware[];
+
     constructor(
         private readonly userId: string,
         private readonly sessionId: string,
-        private readonly client: RawToolClient
-    ) {}
+        private readonly client: RawToolClient,
+        options?: ToolPolicyGatewayOptions,
+    ) {
+        this.middlewares = [
+            toolPolicyMiddleware,
+            ...(options?.middlewares ?? []),
+        ];
+    }
 
     /**
      * Returns whether the underlying MCP client transport is currently connected.
@@ -72,13 +91,14 @@ export class ToolPolicyGateway implements ToolClient {
     }
 
     /**
-     * Executes a tool call on the remote server after verifying that the tool
-     * is permitted by the current session's policy.
+     * Executes a tool call on the remote server through the unified middleware
+     * pipeline (`toolPolicyMiddleware` outermost, followed by any configured
+     * user middlewares).
      *
      * @param name - The exact tool name to invoke.
      * @param args - Key/value arguments to pass to the tool.
-     * @returns The tool's `CallToolResult`.
-     * @throws {Error} When the tool is blocked by the session's policy.
+     * @returns The tool's `CallToolResult` (or `InputRequiredResult` when enabled).
+     * @throws {ToolPolicyError} When the tool is blocked by policy or middleware.
      * @throws {Error} When the session does not exist in the store.
      */
     async callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
@@ -98,8 +118,22 @@ export class ToolPolicyGateway implements ToolClient {
         options?: InputRequiredCallOptions,
     ): Promise<CallToolResult | InputRequiredResult> {
         const session = await this.getSession();
-        this.assertAllowed(session, name);
-        return await this.client.callTool(name, args, options);
+        const ctx: ToolCallContext = {
+            userId: this.userId,
+            sessionId: this.sessionId,
+            serverId: this.getPolicyServerId(session),
+            session,
+            toolName: name,
+            args,
+            options,
+        };
+
+        const execute = composeToolCallMiddleware(
+            this.middlewares,
+            (finalCtx) => this.client.callTool(finalCtx.toolName, finalCtx.args, finalCtx.options),
+        );
+
+        return await execute(ctx);
     }
 
     /**
@@ -116,11 +150,10 @@ export class ToolPolicyGateway implements ToolClient {
 
     /**
      * Throws if `toolName` is blocked by the session's policy.
-     * Call this before proxying a `callTool` request to the remote server.
      *
      * @param session  - The session whose policy should be enforced.
      * @param toolName - The tool being invoked.
-     * @throws {Error} When the tool is not permitted.
+     * @throws {ToolPolicyError} When the tool is not permitted.
      */
     assertAllowed(session: Session, toolName: string): void {
         assertToolAllowed(session.toolPolicy, toolName, this.getPolicyServerId(session));
@@ -159,12 +192,14 @@ export class ToolPolicyGateway implements ToolClient {
  * @param userId    - The owner of the session (used for storage lookups).
  * @param sessionId - The session to enforce policy for.
  * @param client    - The raw MCP client that the gateway wraps.
+ * @param options   - Optional gateway options (e.g. `middlewares`).
  * @returns A fully configured `ToolPolicyGateway` instance.
  */
 export function createToolPolicyGateway(
     userId: string,
     sessionId: string,
-    client: RawToolClient
+    client: RawToolClient,
+    options?: ToolPolicyGatewayOptions,
 ): ToolPolicyGateway {
-    return new ToolPolicyGateway(userId, sessionId, client);
+    return new ToolPolicyGateway(userId, sessionId, client, options);
 }

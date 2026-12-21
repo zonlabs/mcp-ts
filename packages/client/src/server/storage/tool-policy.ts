@@ -1,5 +1,6 @@
 import type { Tool } from "@modelcontextprotocol/client";
 import type { ToolPolicy } from './types.js';
+import { ToolPolicyError } from '../../shared/errors.js';
 
 /**
  * Raw, unvalidated shape of a tool policy as it may arrive from an external
@@ -139,12 +140,15 @@ export function isToolAllowed(policy: ToolPolicy | undefined, toolName: string, 
  * @param policy   - The active tool policy, or `undefined` for unrestricted access.
  * @param toolName - The tool being invoked.
  * @param serverId - The server that owns the tool.
- * @throws {Error} When the tool is not permitted by the policy.
+ * @throws {ToolPolicyError} When the tool is not permitted by the policy.
  */
 export function assertToolAllowed(policy: ToolPolicy | undefined, toolName: string, serverId?: string): void {
     if (isToolAllowed(policy, toolName, serverId)) return;
     const mode = policy?.mode === "denylist" ? "denylist" : policy?.mode === "allowlist" ? "allowlist" : "policy";
-    throw new Error(`Tool "${toolName}" was blocked by your MCP tool access policy (${mode}).`);
+    throw new ToolPolicyError(
+        `Tool "${toolName}" was blocked by your MCP tool access policy (${mode}).`,
+        { toolName, serverId, mode },
+    );
 }
 
 /**

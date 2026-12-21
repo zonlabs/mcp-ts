@@ -5,6 +5,8 @@ import { validateUrlPolicy, type UrlPolicy } from './url-policy.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
 import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
 import { createToolPolicyGateway } from './tool-policy-gateway.js';
+import type { ToolCallMiddleware } from './tool-call-middleware.js';
+import { ToolPolicyError } from '../../shared/errors.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -97,6 +99,13 @@ export interface McpManagerOptions {
      * Pass a custom `UrlPolicy` or `false` to disable.
      */
     urlPolicy?: UrlPolicy | false;
+
+    /**
+     * Composable middlewares applied to every `tools/call` routed through
+     * managed `ToolPolicyGateway` clients (executed inside the built-in
+     * `toolPolicyMiddleware`).
+     */
+    middlewares?: readonly ToolCallMiddleware[];
 }
 
 /** @internal */
@@ -127,7 +136,7 @@ export class McpManager implements BaseClientProvider {
     private toolSessionMap = new Map<string, string>();
     private userId: string;
     private options: Required<Pick<McpManagerOptions, 'timeout' | 'maxRetries' | 'retryDelay'>> &
-        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'logger' | 'scopeForRefresh' | 'dpop' | 'urlPolicy'>;
+        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'logger' | 'scopeForRefresh' | 'dpop' | 'urlPolicy' | 'middlewares'>;
 
     /**
      * @param userId - Unique identifier for the user (e.g. user ID or email).
@@ -199,8 +208,11 @@ export class McpManager implements BaseClientProvider {
      * or to route a tool call to the right client by `serverId`.
      */
     getClients(): BaseClient[] {
+        const gatewayOptions = this.options.middlewares?.length
+            ? { middlewares: this.options.middlewares }
+            : undefined;
         return this.clients.map((client) =>
-            createToolPolicyGateway(this.userId, client.session.sessionId, client)
+            createToolPolicyGateway(this.userId, client.session.sessionId, client, gatewayOptions)
         );
     }
 
@@ -259,7 +271,10 @@ export class McpManager implements BaseClientProvider {
             if (cachedClient) {
                 try {
                     return await cachedClient.callTool(name, args, options);
-                } catch {
+                } catch (err) {
+                    if (err instanceof ToolPolicyError) {
+                        throw err;
+                    }
                     // Stale cache mapping, fall through to full parallel discovery
                     this.toolSessionMap.delete(name);
                 }

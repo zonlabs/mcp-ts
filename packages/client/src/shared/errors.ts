@@ -119,6 +119,31 @@ export class ToolExecutionError extends McpError {
 }
 
 /**
+ * Thrown when a tool call is blocked by session tool policy or a ToolCallMiddleware.
+ */
+export class ToolPolicyError extends McpError {
+    public readonly toolName?: string;
+    public readonly serverId?: string;
+    public readonly mode?: string;
+
+    constructor(
+        message: string,
+        options?: {
+            toolName?: string;
+            serverId?: string;
+            mode?: string;
+            cause?: Error;
+        }
+    ) {
+        super('TOOL_POLICY_DENIED', message, options?.cause);
+        this.name = 'ToolPolicyError';
+        this.toolName = options?.toolName;
+        this.serverId = options?.serverId;
+        this.mode = options?.mode;
+    }
+}
+
+/**
  * RPC error codes for SSE communication
  */
 export const RpcErrorCodes = {
