@@ -6,7 +6,7 @@
  * - `setToolPolicy` RPC returns updated filtered tools + allTools for UI.
  * - `allTools` contains ALL remote tools regardless of policy.
  * - `tools` contains only the policy-permitted subset.
- * - `ToolPolicyGateway.listTools({ filtered: false })` bypasses policy.
+ * - `McpClient.listTools({ filtered: true })` applies session tool policy.
  */
 
 import { test, expect } from '@playwright/test';
@@ -175,7 +175,7 @@ test.describe('policy-filtered tool lists', () => {
     await manager.dispose();
   });
 
-  test('ToolPolicyGateway listTools returns unfiltered by default, filtered with option', async () => {
+  test('McpClient listTools returns unfiltered by default, filtered with option', async () => {
     const storage = new MemoryStorageBackend();
     _setStorageInstanceForTesting(storage);
     await storage.create(activeSession({
@@ -186,15 +186,28 @@ test.describe('policy-filtered tool lists', () => {
       },
     }) as any);
 
-    const { createToolPolicyGateway } = await import('../src/server/mcp/tool-policy-gateway.js');
-    const gateway = createToolPolicyGateway('alltools-user', 'alltools-session', fakeClient() as any);
+    const { McpClient } = await import('../src/server/mcp/client.js');
+    const client = new McpClient({
+      userId: 'alltools-user',
+      sessionId: 'alltools-session',
+      serverId: 'fs-server',
+      serverName: 'Filesystem',
+      serverUrl: 'https://example.com/mcp',
+      callbackUrl: 'https://app.local/oauth/callback',
+      sessionStore: storage,
+    });
+    (client as any).cachedTools = [
+      { name: 'read_file', description: 'Read a file' },
+      { name: 'write_file', description: 'Write a file' },
+      { name: 'delete_file', description: 'Delete a file' },
+    ];
 
-    const all = await gateway.listTools();
+    const all = await client.listTools();
     expect(all.tools.map((t: any) => t.name)).toEqual(
       ['read_file', 'write_file', 'delete_file'] // no policy applied by default
     );
 
-    const filtered = await gateway.listTools({ filtered: true });
+    const filtered = await client.listTools({ filtered: true });
     expect(filtered.tools.map((t: any) => t.name)).toEqual(['read_file']); // policy applied
   });
 });

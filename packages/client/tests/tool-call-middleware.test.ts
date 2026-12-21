@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { _setStorageInstanceForTesting } from '../src/server/storage';
 import { MemoryStorageBackend } from '../src/server/storage/memory-backend';
-import { createToolPolicyGateway } from '../src/server/mcp/tool-policy-gateway';
+import { McpClient } from '../src/server/mcp/client';
 import {
   toolPolicyMiddleware,
   composeToolCallMiddleware,
@@ -26,35 +26,44 @@ function activeSession(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function rawClient(overrides: Record<string, unknown> = {}) {
-  return {
-    isConnected: () => true,
-    session: {
-      sessionId: 'mw-session',
-      serverId: 'github',
-      serverName: 'GitHub',
-    },
-    fetchTools: async () => [
-      { name: 'get_issue', description: 'Read issue' },
-      { name: 'create_issue', description: 'Write issue' },
-      { name: 'run_query', description: 'Run SQL query' },
-    ],
-    listTools: async () => ({
-      tools: [
-        { name: 'get_issue', description: 'Read issue' },
-        { name: 'create_issue', description: 'Write issue' },
-        { name: 'run_query', description: 'Run SQL query' },
-      ],
-    }),
-    callTool: async (_name: string, args: Record<string, unknown>) => ({
-      content: [{ type: 'text', text: JSON.stringify(args) }],
-    }),
-    disconnect: async () => {},
-    ...overrides,
+function createWiredMcpClient(
+  storage: MemoryStorageBackend,
+  options: {
+    middlewares?: readonly ToolCallMiddleware[];
+    onCallTool?: (params: { name: string; arguments?: Record<string, unknown> }, callOpts?: unknown) => Promise<unknown>;
+  } = {},
+) {
+  const client = new McpClient({
+    userId: 'mw-user',
+    sessionId: 'mw-session',
+    serverId: 'github',
+    serverName: 'GitHub',
+    serverUrl: 'https://example.com/mcp',
+    callbackUrl: 'https://app.local/oauth/callback',
+    sessionStore: storage,
+    middlewares: options.middlewares,
+  });
+
+  (client as any).cachedTools = [
+    { name: 'get_issue', description: 'Read issue' },
+    { name: 'create_issue', description: 'Write issue' },
+    { name: 'run_query', description: 'Run SQL query' },
+  ];
+
+  (client as any).client.callTool = async (
+    params: { name: string; arguments?: Record<string, unknown> },
+    callOpts?: unknown,
+  ) => {
+    if (options.onCallTool) {
+      return await options.onCallTool(params, callOpts);
+    }
+    return { content: [{ type: 'text', text: JSON.stringify(params.arguments ?? {}) }] };
   };
+
+  return client;
 }
 
-test.describe('ToolCallMiddleware pipeline', () => {
+test.describe('ToolCallMiddleware pipeline on McpClient', () => {
   test.afterEach(() => {
     _setStorageInstanceForTesting(null);
   });
@@ -80,19 +89,15 @@ test.describe('ToolCallMiddleware pipeline', () => {
       return res;
     };
 
-    const gateway = createToolPolicyGateway(
-      'mw-user',
-      'mw-session',
-      rawClient({
-        callTool: async () => {
-          trace.push('terminal');
-          return { content: [{ type: 'text', text: 'ok' }] };
-        },
-      }) as any,
-      { middlewares: [mwA, mwB] },
-    );
+    const client = createWiredMcpClient(storage, {
+      middlewares: [mwA, mwB],
+      onCallTool: async () => {
+        trace.push('terminal');
+        return { content: [{ type: 'text', text: 'ok' }] };
+      },
+    });
 
-    await gateway.callTool('get_issue', { id: 1 });
+    await client.callTool('get_issue', { id: 1 });
 
     expect(trace).toEqual(['A:before', 'B:before', 'terminal', 'B:after', 'A:after']);
   });
@@ -120,21 +125,17 @@ test.describe('ToolCallMiddleware pipeline', () => {
       }
     };
 
-    const gateway = createToolPolicyGateway(
-      'mw-user',
-      'mw-session',
-      rawClient({
-        callTool: async () => {
-          downstreamCalls += 1;
-          return { content: [{ type: 'text', text: 'called' }] };
-        },
-      }) as any,
-      { middlewares: [swallowAllMw] },
-    );
+    const client = createWiredMcpClient(storage, {
+      middlewares: [swallowAllMw],
+      onCallTool: async () => {
+        downstreamCalls += 1;
+        return { content: [{ type: 'text', text: 'called' }] };
+      },
+    });
 
     let caught: unknown;
     try {
-      await gateway.callTool('create_issue', {});
+      await client.callTool('create_issue', {});
     } catch (err) {
       caught = err;
     }
@@ -162,19 +163,15 @@ test.describe('ToolCallMiddleware pipeline', () => {
       });
     };
 
-    const gateway = createToolPolicyGateway(
-      'mw-user',
-      'mw-session',
-      rawClient({
-        callTool: async (_name: string, args: Record<string, unknown>) => {
-          receivedArgs = args;
-          return { content: [{ type: 'text', text: 'ok' }] };
-        },
-      }) as any,
-      { middlewares: [normalizeQueryMw] },
-    );
+    const client = createWiredMcpClient(storage, {
+      middlewares: [normalizeQueryMw],
+      onCallTool: async (params) => {
+        receivedArgs = params.arguments;
+        return { content: [{ type: 'text', text: 'ok' }] };
+      },
+    });
 
-    await gateway.callTool('get_issue', { query: '  Open BUGS  ' });
+    await client.callTool('get_issue', { query: '  Open BUGS  ' });
 
     expect(receivedArgs).toEqual({ query: 'open bugs', injected: true });
   });
@@ -196,19 +193,15 @@ test.describe('ToolCallMiddleware pipeline', () => {
       return await next(ctx);
     };
 
-    const gateway = createToolPolicyGateway(
-      'mw-user',
-      'mw-session',
-      rawClient({
-        callTool: async () => {
-          downstreamCalls += 1;
-          return { content: [{ type: 'text', text: 'executed' }] };
-        },
-      }) as any,
-      { middlewares: [sqlGuardMw] },
-    );
+    const client = createWiredMcpClient(storage, {
+      middlewares: [sqlGuardMw],
+      onCallTool: async () => {
+        downstreamCalls += 1;
+        return { content: [{ type: 'text', text: 'executed' }] };
+      },
+    });
 
-    await expect(gateway.callTool('run_query', { sql: 'DROP TABLE users;' })).rejects.toThrow(
+    await expect(client.callTool('run_query', { sql: 'DROP TABLE users;' })).rejects.toThrow(
       'Destructive SQL blocked',
     );
     expect(downstreamCalls).toBe(0);
@@ -234,18 +227,14 @@ test.describe('ToolCallMiddleware pipeline', () => {
       return result;
     };
 
-    const gateway = createToolPolicyGateway(
-      'mw-user',
-      'mw-session',
-      rawClient({
-        callTool: async () => ({
-          content: [{ type: 'text', text: 'token=sk-secret123456' }],
-        }),
-      }) as any,
-      { middlewares: [redactSecretsMw] },
-    );
+    const client = createWiredMcpClient(storage, {
+      middlewares: [redactSecretsMw],
+      onCallTool: async () => ({
+        content: [{ type: 'text', text: 'token=sk-secret123456' }],
+      }),
+    });
 
-    const result = await gateway.callTool('get_issue', {});
+    const result = await client.callTool('get_issue', {});
     expect(result.content).toEqual([{ type: 'text', text: 'token=[REDACTED]' }]);
   });
 
@@ -279,16 +268,12 @@ test.describe('ToolCallMiddleware pipeline', () => {
       requestState: 'opaque-state-token',
     };
 
-    const gateway = createToolPolicyGateway(
-      'mw-user',
-      'mw-session',
-      rawClient({
-        callTool: async () => inputRequiredPayload,
-      }) as any,
-      { middlewares: [retryMw] },
-    );
+    const client = createWiredMcpClient(storage, {
+      middlewares: [retryMw],
+      onCallTool: async () => inputRequiredPayload,
+    });
 
-    const result = await gateway.callTool('create_issue', {}, { allowInputRequired: true });
+    const result = await client.callTool('create_issue', {}, { allowInputRequired: true });
 
     expect(isInputRequiredResult(result)).toBe(true);
     expect(result).toEqual(inputRequiredPayload);
@@ -321,47 +306,47 @@ test.describe('ToolCallMiddleware pipeline', () => {
       return await next(ctx);
     };
 
-    const gateway = createToolPolicyGateway(
-      'mw-user',
-      'mw-session',
-      rawClient({
-        callTool: async () => {
-          downstreamAttempts += 1;
-          if (downstreamAttempts === 1) {
-            throw new Error('transient network timeout');
-          }
-          return { content: [{ type: 'text', text: 'recovered' }] };
-        },
-      }) as any,
-      { middlewares: [retryMw, blockMw] },
-    );
+    const client = createWiredMcpClient(storage, {
+      middlewares: [retryMw, blockMw],
+      onCallTool: async () => {
+        downstreamAttempts += 1;
+        if (downstreamAttempts === 1) {
+          throw new Error('transient network timeout');
+        }
+        return { content: [{ type: 'text', text: 'recovered' }] };
+      },
+    });
 
-    // Transient error is retried once and succeeds
-    const ok = await gateway.callTool('get_issue', {});
+    const ok = await client.callTool('get_issue', {});
     expect(ok.content).toEqual([{ type: 'text', text: 'recovered' }]);
     expect(downstreamAttempts).toBe(2);
 
-    // ToolPolicyError is never retried
     let blockCalls = 0;
     const countingBlockMw: ToolCallMiddleware = async (ctx, next) => {
       blockCalls += 1;
       return await blockMw(ctx, next);
     };
-    const gateway2 = createToolPolicyGateway('mw-user', 'mw-session', rawClient() as any, {
+    const client2 = createWiredMcpClient(storage, {
       middlewares: [retryMw, countingBlockMw],
     });
 
-    await expect(gateway2.callTool('run_query', {})).rejects.toBeInstanceOf(ToolPolicyError);
+    await expect(client2.callTool('run_query', {})).rejects.toBeInstanceOf(ToolPolicyError);
     expect(blockCalls).toBe(1);
   });
 
-  test('McpManager forwards middlewares to managed ToolPolicyGateway clients', async () => {
+  test('McpManager returns managed McpClients directly and short-circuits ToolPolicyError without retrying', async () => {
     const storage = new MemoryStorageBackend();
     _setStorageInstanceForTesting(storage);
-    await storage.create(activeSession() as any);
+    await storage.create(activeSession({
+      toolPolicy: {
+        mode: 'denylist',
+        toolIds: ['github::create_issue'],
+        updatedAt: Date.now(),
+      },
+    }) as any);
 
     const seen: string[] = [];
-    const manager = new McpManager('mw-user', {
+    const client = createWiredMcpClient(storage, {
       middlewares: [
         async (ctx, next) => {
           seen.push(`${ctx.serverId}::${ctx.toolName}`);
@@ -369,10 +354,26 @@ test.describe('ToolCallMiddleware pipeline', () => {
         },
       ],
     });
-    (manager as any).clients = [rawClient()];
+
+    const manager = new McpManager('mw-user', { sessionStore: storage });
+    (manager as any).clients = [client];
+
+    expect(manager.getClients()[0]).toBe(client);
 
     await manager.callTool('get_issue', { id: 42 });
     expect(seen).toEqual(['github::get_issue']);
+
+    // Pre-populate toolSessionMap and ensure policy denial does not fall through to listTools()
+    (manager as any).toolSessionMap.set('create_issue', 'mw-session');
+    let listToolsCalls = 0;
+    const origListTools = client.listTools.bind(client);
+    client.listTools = async (opts) => {
+      listToolsCalls += 1;
+      return origListTools(opts);
+    };
+
+    await expect(manager.callTool('create_issue', {})).rejects.toBeInstanceOf(ToolPolicyError);
+    expect(listToolsCalls).toBe(0);
   });
 
   test('composeToolCallMiddleware works directly with toolPolicyMiddleware', async () => {

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { _setStorageInstanceForTesting } from '../src/server/storage';
 import { MemoryStorageBackend } from '../src/server/storage/memory-backend';
-import { createToolPolicyGateway } from '../src/server/mcp/tool-policy-gateway';
+import { McpClient } from '../src/server/mcp/client';
 import { SSEConnectionManager } from '../src/server/handlers/sse-handler';
 import { normalizeToolPolicy, normalizeToolPolicyForUpdate } from '../src/server/storage/tool-policy';
 
@@ -42,6 +42,28 @@ function rawClient(overrides: Record<string, unknown> = {}) {
     disconnect: async () => {},
     ...overrides,
   };
+}
+
+
+function wiredMcpClient(storage: MemoryStorageBackend, onCallTool?: () => Promise<unknown>) {
+  const client = new McpClient({
+    userId: 'user-policy',
+    sessionId: 'policy-session',
+    serverId: 'github',
+    serverName: 'GitHub',
+    serverUrl: 'https://example.com/mcp',
+    callbackUrl: 'https://app.local/oauth/callback',
+    sessionStore: storage,
+  });
+  (client as any).cachedTools = [
+    { name: 'get_issue', description: 'Read issue' },
+    { name: 'create_issue', description: 'Write issue' },
+  ];
+  (client as any).client.callTool = async () => {
+    if (onCallTool) return await onCallTool();
+    return { content: [{ type: 'text', text: 'called' }] };
+  };
+  return client;
 }
 
 test.describe('normalizeToolPolicy', () => {
@@ -187,7 +209,7 @@ test.describe('MCP session tool policy', () => {
     _setStorageInstanceForTesting(null);
   });
 
-  test('ToolPolicyGateway listTools filters tools with allowlist policy', async () => {
+  test('McpClient listTools filters tools with allowlist policy', async () => {
     const storage = new MemoryStorageBackend();
     _setStorageInstanceForTesting(storage);
     await storage.create(activeSession({
@@ -198,14 +220,14 @@ test.describe('MCP session tool policy', () => {
       },
     }) as any);
 
-    const gateway = createToolPolicyGateway('user-policy', 'policy-session', rawClient() as any);
+    const client = wiredMcpClient(storage);
 
-    const result = await gateway.listTools({ filtered: true });
+    const result = await client.listTools({ filtered: true });
 
     expect(result.tools.map((tool) => tool.name)).toEqual(['get_issue']);
   });
 
-  test('ToolPolicyGateway listTools filters tools with denylist policy', async () => {
+  test('McpClient listTools filters tools with denylist policy', async () => {
     const storage = new MemoryStorageBackend();
     _setStorageInstanceForTesting(storage);
     await storage.create(activeSession({
@@ -216,14 +238,14 @@ test.describe('MCP session tool policy', () => {
       },
     }) as any);
 
-    const gateway = createToolPolicyGateway('user-policy', 'policy-session', rawClient() as any);
+    const client = wiredMcpClient(storage);
 
-    const result = await gateway.listTools({ filtered: true });
+    const result = await client.listTools({ filtered: true });
 
     expect(result.tools.map((tool) => tool.name)).toEqual(['get_issue']);
   });
 
-  test('ToolPolicyGateway callTool rejects tools outside allowlist before downstream request', async () => {
+  test('McpClient callTool rejects tools outside allowlist before downstream request', async () => {
     const storage = new MemoryStorageBackend();
     _setStorageInstanceForTesting(storage);
     await storage.create(activeSession({
@@ -235,14 +257,12 @@ test.describe('MCP session tool policy', () => {
     }) as any);
 
     let downstreamCalls = 0;
-    const gateway = createToolPolicyGateway('user-policy', 'policy-session', rawClient({
-      callTool: async () => {
-        downstreamCalls += 1;
-        return { content: [{ type: 'text', text: 'called' }] };
-      },
-    }) as any);
+    const client = wiredMcpClient(storage, async () => {
+      downstreamCalls += 1;
+      return { content: [{ type: 'text', text: 'called' }] };
+    });
 
-    await expect(gateway.callTool('create_issue', {})).rejects.toThrow(
+    await expect(client.callTool('create_issue', {})).rejects.toThrow(
       'Tool "create_issue" was blocked by your MCP tool access policy'
     );
     expect(downstreamCalls).toBe(0);
@@ -318,11 +338,9 @@ test.describe('MCP session tool policy', () => {
 
     let downstreamCalls = 0;
     const manager = new SSEConnectionManager({ userId: 'user-policy' }, () => {});
-    (manager as any).clients.set('policy-session', rawClient({
-      callTool: async () => {
-        downstreamCalls += 1;
-        return { content: [{ type: 'text', text: 'called' }] };
-      },
+    (manager as any).clients.set('policy-session', wiredMcpClient(storage, async () => {
+      downstreamCalls += 1;
+      return { content: [{ type: 'text', text: 'called' }] };
     }));
 
     const response = await manager.handleRequest({
