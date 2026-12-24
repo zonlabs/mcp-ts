@@ -447,8 +447,7 @@ export class McpManager implements BaseClientProvider {
                     urlPolicy: this.options.urlPolicy,
                     middlewares: this.options.middlewares,
                     clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
-                    hasSession: true,
-                    sessionStatus: session.status,
+                    session,
                     cachedCredentials: { tokens: session.tokens ?? undefined },
                     sessionStore: this._store,
                 });

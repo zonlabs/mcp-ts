@@ -572,8 +572,7 @@ export class SSEConnectionManager {
       callbackUrl:  params.callbackUrl,
       transport:    mergedTransport,
       headers,
-      hasSession:   Boolean(existing),
-      sessionStatus: existing?.status,
+      session:      existing ?? undefined,
       serverOptions: existing?.serverOptions ?? undefined,
       resetAuthorizationRounds: true,
       discoverResult: existing?.serverOptions?.discoverResult ?? undefined,
@@ -895,7 +894,7 @@ export class SSEConnectionManager {
    * Builds an `McpClient` from a stored session row.
    *
    * Extracts `clientId` and `clientSecret` from the session's credential
-   * fields and passes `hasSession: true` + `cachedCredentials` so the client
+   * fields and passes `session` + `cachedCredentials` so the client
    * can skip redundant existence checks and credential reads.
    */
   private restoreClient(session: Session, metadata?: ClientMetadata): McpClient {
@@ -910,8 +909,7 @@ export class SSEConnectionManager {
       transport: session.serverOptions?.transport,
       headers:       session.headers,
       oauthProvider: metadata?.oauthProvider,
-      hasSession:    true,
-      sessionStatus: session.status,
+      session,
       cachedCredentials: { tokens: session.tokens ?? undefined },
       clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
       serverOptions: session.serverOptions ?? undefined,

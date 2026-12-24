@@ -308,7 +308,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
     // Runtime metadata (dpop, logger, extensions) from handler is preserved
     expect((restored as any).config.dpop).toBe(dpopSession);
     expect((restored as any).config.logger).toBe(logger);
-    expect((restored as any).config.sessionStatus).toBe('pending');
+    expect((restored as any).config.session?.status).toBe('pending');
 
     // Verify getSession resolves metadata and finishAuth preserves serverOptions
     const originalConnect = McpClient.prototype.connect;
@@ -386,8 +386,15 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
         transport: { type: 'streamable-http', redirectPolicy: 'follow' },
         priorDiscovery: { kind: 'legacy' },
       },
-      hasSession: true,
-      sessionStatus: 'pending',
+      session: {
+        sessionId: 'sess_redirect_test',
+        userId: 'user_redirect',
+        serverId: 'srv_redirect',
+        serverUrl: 'https://example.com/mcp',
+        callbackUrl: 'https://app.example.com/callback',
+        createdAt: Date.now(),
+        status: 'pending',
+      },
     });
 
     const transport = (client as any).getTransport('streamable-http');
@@ -911,8 +918,8 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
         },
       });
       expect(resp.error).toBeUndefined();
-      expect(reconnectedConfig.hasSession).toBe(true);
-      expect(reconnectedConfig.sessionStatus).toBe('active');
+      expect(reconnectedConfig.session).toBeDefined();
+      expect(reconnectedConfig.session?.status).toBe('active');
       expect(reconnectedConfig.priorDiscovery).toEqual({ kind: 'legacy' });
       expect(reconnectedConfig.metadata).toEqual({ tenant: 'acme' });
       expect(reconnectedConfig.logger).toBe(topLogger);

@@ -192,17 +192,15 @@ export interface MCPOAuthClientOptions {
    */
   cachedCredentials?: { tokens?: OAuthTokens };
   /**
-   * When true, skips the redundant session-existence check in ensureSession().
-   * Set by callers that have already confirmed the session exists in storage
-   * (e.g. getOrCreateClient, getSession, finishAuth in sse-handler).
-   * Saves one round-trip per reconnection.
+   * Existing persisted session snapshot, when the caller has already loaded
+   * it from storage (e.g. `SSEConnectionManager`, `McpManager`, `McpServersResource`).
+   *
+   * When provided, skips the redundant session-existence lookup in `ensureSession()`
+   * and seeds `_persistedStatus` from `session.status`. Fresh storage reads are still
+   * used on operations that require up-to-date state (e.g. middleware contexts on
+   * `callTool()` / `listTools()`).
    */
-  hasSession?: boolean;
-  /**
-   * Known persisted session status when `hasSession` is true.
-   * Ensures `saveSession('active')` does not skip promoting a `pending` session to `active`.
-   */
-  sessionStatus?: SessionStatus;
+  session?: Session;
   /**
    * Custom session store override. When provided, all storage operations
    * (get/create/update/delete) use this store instead of the default global.
@@ -334,7 +332,7 @@ export class McpClient {
       ...options,
       client: mergeMcpSdkClientOptions(options.serverOptions?.client, options.client),
     };
-    this._persistedStatus = options.sessionStatus;
+    this._persistedStatus = options.session?.status;
     this._transportSessionId = options.transport?.sessionId ?? options.serverOptions?.transport?.sessionId;
     this._authorizationRounds = options.resetAuthorizationRounds
       ? undefined
@@ -893,10 +891,9 @@ export class McpClient {
       id: nanoid(),
     });
 
-    // Create session row BEFORE persisting credentials (FK constraint on mcp_credentials)
-    // When hasSession is set by the caller, the session is guaranteed
-    // to exist — skip the redundant round-trip.
-    const existingSession = this.config.hasSession ? {} as Session : await this._store.get(this.config.userId, this.config.sessionId);
+    // Create session row BEFORE persisting credentials (FK constraint on mcp_credentials).
+    // When `session` is provided by the caller, reuse it to skip the redundant lookup.
+    const existingSession = this.config.session ?? await this._store.get(this.config.userId, this.config.sessionId);
     if (!existingSession) {
       this.createdAt = Date.now();
       const updatedAt = this.createdAt;
@@ -938,7 +935,7 @@ export class McpClient {
     }
 
     const storedOptions = this.getStoredServerOptions();
-    if (this.config.hasSession) {
+    if (this.config.session) {
       if (status === 'active' && this._persistedStatus === 'active') {
         const currentOptions = this.config.serverOptions;
         const unchanged =

@@ -148,7 +148,7 @@ export class McpServersResource {
       dpop: this.dpop,
       urlPolicy: this.urlPolicy,
       middlewares: this.middlewares,
-      sessionStatus: session.status,
+      session,
       sessionStore: this.storage,
       ...overrides,
     });
@@ -301,6 +301,8 @@ export class McpServersResource {
     if (session.enabled !== false) {
       // Validate connectivity and authentication
       const mcpClient = this.createClientForSession(session, {
+        // Session is not persisted in storage yet during the initial create() probe
+        session: undefined,
         onRedirect: (url: string) => {
           authRedirectUrl = url;
         },

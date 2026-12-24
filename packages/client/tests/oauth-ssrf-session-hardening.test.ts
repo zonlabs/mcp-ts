@@ -555,16 +555,16 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       },
     });
 
+    const storedSession = await store.get('user_1', 'sess_resume');
     const client = new McpClient({
       userId: 'user_1',
       sessionId: 'sess_resume',
       serverId: 'srv_resume',
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
-      hasSession: true,
-      sessionStatus: 'active',
+      session: storedSession ?? undefined,
       sessionStore: store,
-      serverOptions: (await store.get('user_1', 'sess_resume'))?.serverOptions ?? undefined,
+      serverOptions: storedSession?.serverOptions ?? undefined,
     });
 
     // Verify restored modern transport receives persisted sessionId, protocolVersion, onInsufficientScope, maxStepUpRetries
