@@ -16,7 +16,6 @@ CREATE TABLE IF NOT EXISTS public.mcp_sessions (
     headers JSONB,
     auth_url TEXT,
     enabled BOOLEAN DEFAULT true,
-    tool_policy JSONB, -- optional, see docs/tool-policy
     -- Runtime OAuth credentials (stored in-session, no separate credentials table)
     client_information JSONB,
     tokens JSONB,
@@ -94,3 +93,21 @@ TO authenticated
 USING (
     auth.uid()::text = user_id
 );
+
+-- Atomic JSONB merge helper for session metadata (preserves concurrent updates to other keys)
+CREATE OR REPLACE FUNCTION public.merge_mcp_session_metadata(
+    p_user_id TEXT,
+    p_session_id TEXT,
+    p_patch JSONB
+)
+RETURNS TABLE(id UUID)
+LANGUAGE sql
+SECURITY INVOKER
+AS $$
+    UPDATE public.mcp_sessions
+    SET metadata = COALESCE(metadata, '{}'::jsonb) || p_patch,
+        updated_at = now()
+    WHERE user_id = p_user_id
+      AND session_id = p_session_id
+    RETURNING mcp_sessions.id;
+$$;

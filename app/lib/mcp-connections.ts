@@ -1,4 +1,5 @@
 import { sessions } from "@mcp-ts/client";
+import { parseToolPolicyMetadata } from "@/lib/tool-policy";
 import type { ToolPolicy } from "@/types/mcp";
 
 type SessionData = Awaited<ReturnType<typeof sessions.list>>[number];
@@ -34,7 +35,7 @@ function toConnectionRecord(
     createdAt: session.createdAt ?? Date.now(),
     active,
     connectionStatus: active ? "READY" : "FAILED",
-    toolPolicy: session.toolPolicy,
+    toolPolicy: parseToolPolicyMetadata(session.metadata),
   };
 }
 

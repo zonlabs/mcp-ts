@@ -59,9 +59,7 @@ import {
   toSession,
   toSessionPatch,
 } from './transformers.js';
-import { filterToolsByPolicy } from '../storage/tool-policy.js';
-import type { McpMiddleware } from '../mcp/tool-call-middleware.js';
-import { ToolPolicyError } from '../../shared/errors.js';
+import type { McpMiddleware } from '../mcp/middleware.js';
 
 
 export interface McpServersResourceOptions {
@@ -358,7 +356,6 @@ export class McpServersResource {
         status: session.status,
         enabled: session.enabled,
         ...(session.metadata !== undefined ? { metadata: session.metadata } : {}),
-        ...(session.toolPolicy !== undefined ? { toolPolicy: session.toolPolicy } : {}),
         ...(resolvedAuthUrl ? { authUrl: resolvedAuthUrl } : {}),
         ...(session.serverOptions
           ? { serverOptions: { ...existing.serverOptions, ...session.serverOptions } }
@@ -588,12 +585,9 @@ export class McpServersResource {
 
   /**
    * Lists available tools from an MCP server.
-   *
-   * By default returns all tools so management UIs can inspect and configure
-   * allow/denylists. Pass `{ filtered: true }` to apply the server's toolPolicy.
    */
   async listTools(
-    params: McpServersListToolsParameters & { filtered?: boolean }
+    params: McpServersListToolsParameters
   ): Promise<McpServersListToolsResponse> {
     if (!params.userId || !params.serverId) {
       throw new Error('userId and serverId are required');
@@ -607,28 +601,23 @@ export class McpServersResource {
     }
     const client = await this.getClient(params.userId, params.serverId);
     const result = await client.listTools();
-    const tools = params.filtered && session.toolPolicy
-      ? filterToolsByPolicy(result.tools, session.toolPolicy, session.serverId)
-      : result.tools;
-    return { tools };
+    return { tools: result.tools };
   }
 
   /**
    * Executes a tool on an MCP server.
    *
-   * Enforces the server's toolPolicy by default. Pass `{ bypassPolicy: true }`
-   * only for administrative diagnostics. Pass `{ allowInputRequired: true }`
-   * (plus `inputResponses`/`requestState` on follow-up rounds) for stateless
-   * MCP 2026-07-28 elicitation/input-required flows.
+   * Pass `{ allowInputRequired: true }` (plus `inputResponses`/`requestState`
+   * on follow-up rounds) for stateless MCP 2026-07-28 elicitation/input-required flows.
    */
   async callTool(
-    params: McpServersCallToolParameters & { bypassPolicy?: boolean; allowInputRequired?: false }
+    params: McpServersCallToolParameters & { allowInputRequired?: false }
   ): Promise<CallToolResult>;
   async callTool(
-    params: McpServersCallToolParameters & { bypassPolicy?: boolean }
+    params: McpServersCallToolParameters
   ): Promise<CallToolResult | InputRequiredResult>;
   async callTool(
-    params: McpServersCallToolParameters & { bypassPolicy?: boolean }
+    params: McpServersCallToolParameters
   ): Promise<CallToolResult | InputRequiredResult> {
     if (!params.userId || !params.serverId || !params.toolName) {
       throw new Error('userId, serverId, and toolName are required');
@@ -644,13 +633,11 @@ export class McpServersResource {
     const callOptions =
       params.allowInputRequired !== undefined ||
         params.inputResponses !== undefined ||
-        params.requestState !== undefined ||
-        params.bypassPolicy !== undefined
+        params.requestState !== undefined
         ? {
           ...(params.allowInputRequired !== undefined ? { allowInputRequired: params.allowInputRequired } : {}),
           ...(params.inputResponses !== undefined ? { inputResponses: params.inputResponses } : {}),
           ...(params.requestState !== undefined ? { requestState: params.requestState } : {}),
-          ...(params.bypassPolicy !== undefined ? { bypassPolicy: params.bypassPolicy } : {}),
         }
         : undefined;
     try {
@@ -658,10 +645,8 @@ export class McpServersResource {
         ? await client.callTool(params.toolName, params.args ?? {}, callOptions)
         : await client.callTool(params.toolName, params.args ?? {});
     } catch (err) {
-      if (!(err instanceof ToolPolicyError)) {
-        // On transport/execution error, evict the pooled client so next call reconnects cleanly
-        this.clientPool.delete(this.getClientKey(params.userId, session.sessionId));
-      }
+      // On error, evict the pooled client so next call reconnects cleanly
+      this.clientPool.delete(this.getClientKey(params.userId, session.sessionId));
       throw err;
     }
   }

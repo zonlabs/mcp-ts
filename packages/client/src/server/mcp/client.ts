@@ -24,11 +24,10 @@ import {
 import {
   composeMiddleware,
   getHookMiddlewares,
-  toolPolicyMiddleware,
   type ListToolsContext,
   type McpMiddleware,
   type ToolCallContext,
-} from './tool-call-middleware.js';
+} from './middleware.js';
 import { isTransportNotImplemented } from './errors.js';
 import { Emitter, type McpConnectionEvent, type McpObservabilityEvent, type McpConnectionState } from '../../shared/events.js';
 import { UnauthorizedError } from '../../shared/errors.js';
@@ -234,7 +233,7 @@ export interface MCPOAuthClientOptions {
   urlPolicy?: UrlPolicy | false;
   /**
    * Composable hook-based middlewares applied to `McpClient` operations
-   * (`onCallTool`, `onListTools`), executed inside the built-in `toolPolicyMiddleware`.
+   * (`onCallTool`, `onListTools`).
    */
   middlewares?: readonly McpMiddleware[];
   /**
@@ -345,10 +344,7 @@ export class McpClient {
       this.oauthProvider = options.oauthProvider;
     }
 
-    this.middlewares = [
-      toolPolicyMiddleware,
-      ...(options.middlewares ?? []),
-    ];
+    this.middlewares = options.middlewares ?? [];
     this.client = this.createSdkClient();
   }
 
@@ -1481,7 +1477,7 @@ export class McpClient {
    * @returns List of tools with their schemas and descriptions
    * @throws {Error} When client is not connected
    */
-  async listTools(options?: { filtered?: boolean }): Promise<ListToolsResult> {
+  async listTools(): Promise<ListToolsResult> {
     this.emitStateChange('DISCOVERING');
 
     try {
@@ -1491,7 +1487,6 @@ export class McpClient {
         sessionId: this.config.sessionId,
         serverId: this.config.serverId ?? session?.serverId,
         session,
-        filtered: options?.filtered,
       };
       const execute = composeMiddleware(
         getHookMiddlewares(this.middlewares, 'onListTools'),
@@ -1545,17 +1540,17 @@ export class McpClient {
   async callTool(
     toolName: string,
     toolArgs: Record<string, unknown>,
-    options: InputRequiredCallOptions & { allowInputRequired?: false; bypassPolicy?: boolean },
+    options: InputRequiredCallOptions & { allowInputRequired?: false },
   ): Promise<CallToolResult>;
   async callTool(
     toolName: string,
     toolArgs: Record<string, unknown>,
-    options: InputRequiredCallOptions & { bypassPolicy?: boolean },
+    options: InputRequiredCallOptions,
   ): Promise<CallToolResult | InputRequiredResult>;
   async callTool(
     toolName: string,
     toolArgs: Record<string, unknown>,
-    options?: InputRequiredCallOptions & { bypassPolicy?: boolean },
+    options?: InputRequiredCallOptions,
   ): Promise<CallToolResult | InputRequiredResult> {
     const validatedOptions = validateInputRequiredOptions(options);
     const session = (await this._store.get(this.config.userId, this.config.sessionId)) ?? undefined;
@@ -1567,7 +1562,6 @@ export class McpClient {
       toolName,
       args: toolArgs,
       options: validatedOptions,
-      bypassPolicy: options?.bypassPolicy,
     };
 
     const execute = composeMiddleware(

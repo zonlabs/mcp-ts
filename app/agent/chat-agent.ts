@@ -10,6 +10,7 @@ import {
 } from "ai";
 import { experimental_codeModeTool } from "@ai-sdk/code-mode";
 import { McpManager, isInputRequiredResult } from "@mcp-ts/client";
+import { createAppToolPolicyMiddleware } from "@/lib/tool-policy";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
 import { buildChatAgentInstructions, PINNED_REMOTE_TOOLS } from "@/agent/chat-agent-instructions";
 import { getModelConfig, resolveMaxTokens } from "@/lib/llm";
@@ -48,6 +49,7 @@ export async function createChatAgent(options: CreateChatAgentOptions = {}) {
   const projectInstructions = options.projectInstructions || "";
 
   const manager = new McpManager(userId, {
+    middlewares: [createAppToolPolicyMiddleware()],
     client: {
       capabilities: {
         elicitation: { form: {}, url: {} },

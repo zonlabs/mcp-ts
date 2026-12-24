@@ -35,6 +35,7 @@ import { HoverCard, HoverCardTrigger, HoverCardContent } from "@/components/ui/h
 import { UserSession } from "@/components/providers/AuthProvider";
 import { findConnectionForServer } from "@/lib/mcp/connection-utils";
 import { useMcpContext } from "@/components/providers/McpProvider";
+import { parseToolPolicyMetadata } from "@/lib/tool-policy";
 
 interface ServerDetailsProps {
   server: McpServer;
@@ -118,11 +119,12 @@ export function ServerDetails({
       ]
         .filter(Boolean)
         .join("\n");
+  const storedPolicy = parseToolPolicyMetadata(stored?.metadata);
   const visibleToolCount = stored?.tools?.length ?? server.tools?.length ?? 0;
-  const accessSummary = stored?.toolPolicy?.mode === "allowlist"
+  const accessSummary = storedPolicy?.mode === "allowlist"
     ? `${visibleToolCount} tools allowed`
-    : stored?.toolPolicy?.mode === "denylist"
-      ? `${stored.toolPolicy.toolIds.length} tools denied`
+    : storedPolicy?.mode === "denylist"
+      ? `${storedPolicy.toolIds.length} tools denied`
       : "All tools allowed";
 
   const prompts = stored?.prompts ?? server.prompts;

@@ -4,8 +4,7 @@ import type { DpopProviderOption } from './storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from './url-policy.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
 import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
-import type { McpMiddleware } from './tool-call-middleware.js';
-import { ToolPolicyError } from '../../shared/errors.js';
+import type { McpMiddleware } from './middleware.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -101,8 +100,7 @@ export interface McpManagerOptions {
 
     /**
      * Composable hook-based middlewares applied to operations routed through
-     * managed `McpClient` instances (executed inside the built-in
-     * `toolPolicyMiddleware`).
+     * managed `McpClient` instances.
      */
     middlewares?: readonly McpMiddleware[];
 }
@@ -222,12 +220,12 @@ export class McpManager implements BaseClientProvider {
     /**
      * Lists all aggregated tools available across all connected servers for this user.
      */
-    async listTools(options?: { filtered?: boolean }): Promise<{ tools: Tool[] }> {
+    async listTools(): Promise<{ tools: Tool[] }> {
         const clients = this.getClients();
         const results = await Promise.all(
             clients.map(async (client) => {
                 try {
-                    const res = await client.listTools(options);
+                    const res = await client.listTools();
                     const sessionId = client.session?.sessionId;
                     if (sessionId) {
                         for (const tool of res.tools) {
@@ -265,10 +263,7 @@ export class McpManager implements BaseClientProvider {
             if (cachedClient) {
                 try {
                     return await cachedClient.callTool(name, args, options);
-                } catch (err) {
-                    if (err instanceof ToolPolicyError) {
-                        throw err;
-                    }
+                } catch {
                     // Stale cache mapping, fall through to full parallel discovery
                     this.toolSessionMap.delete(name);
                 }

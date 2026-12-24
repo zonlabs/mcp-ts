@@ -7,6 +7,7 @@
 
 import type { SdkLogger } from '@modelcontextprotocol/client';
 import type { UrlPolicy } from '../mcp/url-policy.js';
+import type { McpMiddleware } from '../mcp/middleware.js';
 import { SSEConnectionManager, mergeClientMetadata, type ClientMetadata } from './sse-handler.js';
 import type { McpConnectionEvent, McpObservabilityEvent } from '../../shared/events.js';
 import { isConnectionEvent, isRpcResponseEvent } from '../../shared/event-routing.js';
@@ -65,6 +66,11 @@ export interface NextMcpHandlerOptions {
    * Pass a custom `UrlPolicy` or `false` to disable.
    */
   urlPolicy?: UrlPolicy | false;
+
+  /**
+   * Composable hook-based middlewares applied to managed `McpClient` instances.
+   */
+  middlewares?: readonly McpMiddleware[];
 }
 
 export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
@@ -79,6 +85,7 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
     allowCrossOriginRedirects = false,
     logger,
     urlPolicy,
+    middlewares,
   } = options;
 
   const toManagerOptions = (userId: string, resolvedClientMetadata?: ClientMetadata) => ({
@@ -87,6 +94,7 @@ export function createNextMcpHandler(options: NextMcpHandlerOptions = {}) {
     clientDefaults: resolvedClientMetadata,
     allowCrossOriginRedirects,
     urlPolicy,
+    middlewares,
   });
 
   async function resolveClientMetadata(request: Request): Promise<ClientMetadata | undefined> {

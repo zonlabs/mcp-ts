@@ -1,7 +1,6 @@
 import type { CallToolResult, InputRequiredResult, ListToolsResult } from '@modelcontextprotocol/client';
 import type { InputRequiredCallOptions } from '../../shared/types.js';
 import type { Session } from '../storage/types.js';
-import { assertToolAllowed, filterToolsByPolicy } from '../storage/tool-policy.js';
 
 /**
  * Union of legitimate return values from a `tools/call` invocation.
@@ -29,15 +28,12 @@ export interface ToolCallContext extends McpMiddlewareContextBase {
     readonly toolName: string;
     readonly args: Record<string, unknown>;
     readonly options?: InputRequiredCallOptions;
-    readonly bypassPolicy?: boolean;
 }
 
 /**
  * Context passed through `McpMiddleware.onListTools` for a `tools/list` invocation.
  */
-export interface ListToolsContext extends McpMiddlewareContextBase {
-    readonly filtered?: boolean;
-}
+export type ListToolsContext = McpMiddlewareContextBase;
 
 /**
  * Invokes the next middleware in the `onCallTool` chain (or the underlying MCP client).
@@ -54,7 +50,7 @@ export type ListToolsNext = (ctx: ListToolsContext) => Promise<ListToolsResult>;
  *
  * Call `await next(ctx)` to continue down the chain (optionally with modified
  * `ctx` or transforming the returned `ToolCallResult`). Deny execution by
- * throwing a `ToolPolicyError` (or another error) before calling `next()`.
+ * throwing an error before calling `next()`.
  */
 export type ToolCallMiddleware = (
     ctx: ToolCallContext,
@@ -82,33 +78,6 @@ export interface McpMiddleware {
     onCallTool?: ToolCallMiddleware;
     onListTools?: ListToolsMiddleware;
 }
-
-/**
- * Built-in outermost middleware that enforces the session's `toolPolicy`
- * (`all` | `allowlist` | `denylist`) on both `tools/call` and `tools/list`
- * before any downstream user middleware or upstream execution runs.
- *
- * - `onCallTool`: throws `ToolPolicyError` when the tool is blocked.
- * - `onListTools`: filters the returned list when `ctx.filtered` is `true`.
- */
-export const toolPolicyMiddleware: McpMiddleware = {
-    async onCallTool(ctx, next) {
-        if (!ctx.bypassPolicy) {
-            assertToolAllowed(ctx.session?.toolPolicy, ctx.toolName, ctx.serverId ?? ctx.session?.serverId);
-        }
-        return await next(ctx);
-    },
-    async onListTools(ctx, next) {
-        const result = await next(ctx);
-        if (ctx.filtered && ctx.session?.toolPolicy) {
-            return {
-                ...result,
-                tools: filterToolsByPolicy(result.tools, ctx.session.toolPolicy, ctx.serverId ?? ctx.session.serverId),
-            };
-        }
-        return result;
-    },
-};
 
 /**
  * Composes an ordered list of onion middlewares around a terminal handler

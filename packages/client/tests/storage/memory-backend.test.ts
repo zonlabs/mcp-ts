@@ -64,20 +64,23 @@ test.describe('MemoryStorageBackend', () => {
             expect(retrieved?.serverId).toBe(session.serverId);
         });
 
-        test('should round-trip session tool policy updates', async () => {
+        test('should round-trip session metadata updates', async () => {
             const session = createMockSession();
             await storage.create(session);
 
             await storage.update(session.userId, session.sessionId, {
-                toolPolicy: {
-                    mode: 'allowlist',
-                    toolIds: ['github::get_issue', 'github::list_pull_requests'],
-                    updatedAt: 1780076400000,
+                metadata: {
+                    toolPolicy: JSON.stringify({
+                        mode: 'allowlist',
+                        toolIds: ['github::get_issue', 'github::list_pull_requests'],
+                        updatedAt: 1780076400000,
+                    }),
                 },
             });
 
             const retrieved = await storage.get(session.userId, session.sessionId);
-            expect(retrieved?.toolPolicy).toEqual({
+            expect(retrieved?.metadata?.toolPolicy).toBeDefined();
+            expect(JSON.parse(retrieved!.metadata!.toolPolicy)).toEqual({
                 mode: 'allowlist',
                 toolIds: ['github::get_issue', 'github::list_pull_requests'],
                 updatedAt: 1780076400000,

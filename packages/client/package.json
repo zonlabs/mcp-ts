@@ -24,11 +24,6 @@
       "import": "./dist/react.mjs",
       "require": "./dist/react.js"
     },
-    "./vue": {
-      "types": "./dist/vue.d.ts",
-      "import": "./dist/vue.mjs",
-      "require": "./dist/vue.js"
-    },
     "./shared": {
       "types": "./dist/shared.d.ts",
       "import": "./dist/shared.mjs",
@@ -203,7 +198,6 @@
     "rimraf": "^6.1.2",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
-    "vue": "^3.5.27",
     "zod": "^4.2.0"
   },
   "engines": {

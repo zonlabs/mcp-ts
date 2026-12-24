@@ -1,6 +1,5 @@
 import { nanoid } from 'nanoid';
 import type { Session } from '../storage/types.js';
-import { normalizeToolPolicy } from '../storage/tool-policy.js';
 import type {
   McpServer,
   McpServerAuth,
@@ -174,9 +173,6 @@ export function toMcpServer(session: Session): McpServer {
     enabled: session.enabled !== false,
     status: deriveStatus(session),
     auth: deriveAuth(session),
-    toolPolicy: session.toolPolicy
-      ? (normalizeToolPolicy(session.toolPolicy) ?? session.toolPolicy)
-      : { mode: 'all', toolIds: [] as string[] },
     metadata: publicMetadata,
     createdAt,
     updatedAt,
@@ -256,7 +252,6 @@ export function toSession(params: McpServersCreateParameters): Session {
       updatedAt: now,
       ...(clientInformation ? { clientInformation } : {}),
       ...(serverOptions ? { serverOptions } : {}),
-      ...(params.toolPolicy ? { toolPolicy: normalizeToolPolicy(params.toolPolicy) } : {}),
     };
 }
 
@@ -274,7 +269,6 @@ export function toSessionPatch(
   if (params.name !== undefined) patch.serverName = params.name;
   if (params.url !== undefined) patch.serverUrl = params.url;
   if (params.enabled !== undefined) patch.enabled = params.enabled;
-  if (params.toolPolicy !== undefined) patch.toolPolicy = normalizeToolPolicy(params.toolPolicy);
 
   const clientMetadataUrl =
     params.auth?.type === 'oauth' ? params.auth.config?.clientMetadataUrl : undefined;

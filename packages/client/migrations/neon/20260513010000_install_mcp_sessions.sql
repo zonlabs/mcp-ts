@@ -18,7 +18,6 @@ CREATE TABLE IF NOT EXISTS public.mcp_sessions (
     headers JSONB,
     auth_url TEXT,
     enabled BOOLEAN DEFAULT true,
-    tool_policy JSONB, -- optional, see docs/tool-policy
     -- Runtime OAuth credentials (stored in-session, no separate credentials table)
     client_information JSONB,
     tokens JSONB,

@@ -34,10 +34,7 @@ import {
   ReadSkillDirectoryRpcResult,
   Skill,
   SkillFile,
-  SetToolPolicyResult,
-  GetToolPolicyResult,
   UpdateSessionResult,
-  ToolPolicy,
 } from '../../shared/types.js';
 
 export interface SSEClientOptions {
@@ -114,17 +111,6 @@ export class SSEClient {
 
   async reconnectToServer(params: ConnectParams): Promise<ConnectResult> {
     return this.sendRequest<ConnectResult>('reconnect', params);
-  }
-
-  async setToolPolicy(
-    sessionId: string,
-    toolPolicy: Pick<ToolPolicy, 'mode'> & { toolIds?: string[] }
-  ): Promise<SetToolPolicyResult> {
-    return this.sendRequest<SetToolPolicyResult>('setToolPolicy', { sessionId, toolPolicy });
-  }
-
-  async getToolPolicy(sessionId: string): Promise<GetToolPolicyResult> {
-    return this.sendRequest<GetToolPolicyResult>('getToolPolicy', { sessionId });
   }
 
   async updateSession(sessionId: string, enabled: boolean): Promise<UpdateSessionResult> {

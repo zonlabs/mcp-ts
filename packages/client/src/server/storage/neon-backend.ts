@@ -4,7 +4,6 @@ import { DORMANT_SESSION_EXPIRATION_MS } from '../../shared/constants.js';
 import { generateSessionId } from '../../shared/utils.js';
 import { encryptObject, decryptObject } from './crypto.js';
 import { resolveSessionExpiresAt } from './session-lifecycle.js';
-import { normalizeToolPolicy } from './tool-policy.js';
 
 export interface NeonStorageOptions {
     schema?: string;
@@ -96,7 +95,6 @@ export class NeonStorageBackend implements SessionStore {
             headers: decryptObject(row.headers),
             authUrl: row.auth_url ?? undefined,
             status: row.status ?? 'pending',
-            toolPolicy: normalizeToolPolicy(row.tool_policy as Parameters<typeof normalizeToolPolicy>[0]),
             clientInformation: decryptObject(row.client_information),
             tokens: decryptObject(row.tokens),
             discoveryState: decryptObject(row.discovery_state),
@@ -128,7 +126,6 @@ export class NeonStorageBackend implements SessionStore {
         const updatedAt = new Date(session.updatedAt ?? session.createdAt ?? Date.now()).toISOString();
         const createdAtMs = new Date(createdAt).getTime();
         const expiresAt = resolveSessionExpiresAt(status, createdAtMs);
-        const toolPolicy = normalizeToolPolicy(session.toolPolicy, createdAtMs);
 
         const columns: string[] = [
             'session_id', 'user_id', 'server_id', 'server_name',
@@ -143,11 +140,6 @@ export class NeonStorageBackend implements SessionStore {
             session.authUrl ?? null, status,
             expiresAt === null ? null : new Date(expiresAt).toISOString(),
         ];
-
-        if (toolPolicy) {
-            columns.push('tool_policy');
-            values.push(toolPolicy);
-        }
 
         if (session.metadata) {
             columns.push('metadata');
@@ -189,7 +181,6 @@ export class NeonStorageBackend implements SessionStore {
             'status' in data ||
             'headers' in data ||
             'authUrl' in data ||
-            'toolPolicy' in data ||
             'enabled' in data ||
             'metadata' in data
         );
@@ -214,18 +205,18 @@ export class NeonStorageBackend implements SessionStore {
             addSet('auth_url', updatedSession.authUrl ?? null);
             addSet('expires_at', expiresAt === null ? null : new Date(expiresAt).toISOString());
 
-            if ('toolPolicy' in data) {
-                const policyUpdatedAt = updatedSession.updatedAt ?? Date.now();
-                const toolPolicy = normalizeToolPolicy(updatedSession.toolPolicy, policyUpdatedAt) ?? { mode: 'all' as const, toolIds: [], updatedAt: policyUpdatedAt };
-                addSet('tool_policy', toolPolicy);
-            }
-
             if ('enabled' in data) {
                 addSet('enabled', updatedSession.enabled);
             }
 
             if ('metadata' in data) {
-                addSet('metadata', updatedSession.metadata ?? null);
+                if (data.metadata === null || data.metadata === undefined) {
+                    addSet('metadata', null);
+                } else {
+                    // Atomic JSONB merge preserves concurrent updates to other metadata keys
+                    setClauses.push(`metadata = COALESCE(metadata, '{}'::jsonb) || $${paramIndex++}::jsonb`);
+                    values.push(data.metadata);
+                }
             }
 
             setClauses.push('updated_at = now()');

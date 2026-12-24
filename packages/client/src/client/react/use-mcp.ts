@@ -20,9 +20,6 @@ import type {
   ListResourcesResult,
   ListResourceTemplatesResult,
   SessionInfo,
-  ToolPolicy,
-  SetToolPolicyResult,
-  GetToolPolicyResult,
   ConnectParams,
   InputRequiredCallOptions,
 } from '../../shared/types';
@@ -100,7 +97,6 @@ export interface McpConnection {
   error?: string;
   createdAt?: Date;
   updatedAt?: Date;
-  toolPolicy?: ToolPolicy;
   enabled?: boolean;
   /** Caller-supplied metadata, stored and returned opaquely. */
   metadata?: Record<string, string>;
@@ -196,19 +192,6 @@ export interface McpClient {
    * List available tools for a session
    */
   listTools: (sessionId: string) => Promise<ListToolsRpcResult>;
-
-  /**
-   * Update per-session tool access policy
-   */
-  updateToolPolicy: (
-    sessionId: string,
-    toolPolicy: Pick<ToolPolicy, 'mode'> & { toolIds?: string[] }
-  ) => Promise<SetToolPolicyResult>;
-
-  /**
-   * Get all tools and effective policy state for access management
-   */
-  getToolAccess: (sessionId: string) => Promise<GetToolPolicyResult>;
 
   /** Enable or disable a session for agent tool discovery. Tokens are preserved — no re-auth needed when re-enabling. */
   updateSession: (sessionId: string, enabled: boolean) => Promise<{ success: boolean }>;
@@ -515,7 +498,6 @@ export function useMcp(options: UseMcpOptions): McpClient {
               state: getInitialConnectionState(s.status),
               createdAt: new Date(s.createdAt ?? Date.now()),
               updatedAt: new Date(s.updatedAt ?? s.createdAt ?? Date.now()),
-              toolPolicy: s.toolPolicy,
               enabled: s.enabled,
               metadata: s.metadata,
               tools: [],
@@ -678,32 +660,6 @@ export function useMcp(options: UseMcpOptions): McpClient {
     return await clientRef.current.listTools(sessionId);
   }, []);
 
-  /**
-   * Update tool access policy for a session
-   */
-  const updateToolPolicy = useCallback(async (
-    sessionId: string,
-    toolPolicy: Pick<ToolPolicy, 'mode'> & { toolIds?: string[] }
-  ): Promise<SetToolPolicyResult> => {
-    if (!clientRef.current) {
-      throw new Error('SSE client not initialized');
-    }
-
-    const result = await clientRef.current.setToolPolicy(sessionId, toolPolicy);
-    if (isMountedRef.current) {
-      setConnections((prev: McpConnection[]) => prev.map((connection) =>
-        connection.sessionId === sessionId
-          ? {
-              ...connection,
-              toolPolicy: result.toolPolicy,
-              tools: result.tools,
-              updatedAt: new Date(),
-            }
-          : connection
-      ));
-    }
-    return result;
-  }, []);
   const updateSession = useCallback(async (
     sessionId: string,
     enabled: boolean,
@@ -720,16 +676,6 @@ export function useMcp(options: UseMcpOptions): McpClient {
       ));
     }
     return result;
-  }, []);
-  /**
-   * Get all tools with effective access state for a session
-   */
-  const getToolAccess = useCallback(async (sessionId: string): Promise<GetToolPolicyResult> => {
-    if (!clientRef.current) {
-      throw new Error('SSE client not initialized');
-    }
-
-    return await clientRef.current.getToolPolicy(sessionId);
   }, []);
   /**
    * List prompts
@@ -843,8 +789,6 @@ export function useMcp(options: UseMcpOptions): McpClient {
       resumeAuth,
       callTool,
       listTools,
-      updateToolPolicy,
-      getToolAccess,
       updateSession,
       listPrompts,
       getPrompt,
@@ -871,8 +815,6 @@ export function useMcp(options: UseMcpOptions): McpClient {
       resumeAuth,
       callTool,
       listTools,
-      updateToolPolicy,
-      getToolAccess,
       updateSession,
       listPrompts,
       getPrompt,

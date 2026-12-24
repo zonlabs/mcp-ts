@@ -13,7 +13,7 @@ export {
   type McpListChangedEvent,
   type MCPOAuthClientOptions,
 } from './mcp/client.js';
-export { UnauthorizedError, ToolPolicyError } from '../shared/errors.js';
+export { UnauthorizedError } from '../shared/errors.js';
 export {
   sessions,
   onSessionMutation,
@@ -27,17 +27,6 @@ export {
   type SessionStore,
 } from './storage/index.js';
 export {
-  createToolId,
-  normalizeToolPolicy,
-  normalizeToolPolicyForUpdate,
-  isToolAllowed,
-  assertToolAllowed,
-  filterToolsByPolicy,
-  validateToolPolicyAgainstTools,
-  type ToolPolicyInput,
-} from './storage/tool-policy.js';
-export {
-  toolPolicyMiddleware,
   composeMiddleware,
   getHookMiddlewares,
   composeToolCallMiddleware,
@@ -50,7 +39,7 @@ export {
   type ListToolsContext,
   type ListToolsNext,
   type ListToolsMiddleware,
-} from './mcp/tool-call-middleware.js';
+} from './mcp/middleware.js';
 export {
   StorageOAuthClientProvider,
   type StorageOAuthClientProviderOptions,

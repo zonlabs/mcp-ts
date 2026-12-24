@@ -7,7 +7,7 @@
  * - POST → delivers client → server RPC requests with direct HTTP response
  *
  * Built on {@link SSEConnectionManager} which handles the RPC dispatch logic,
- * session lifecycle, OAuth 2.1 flows, tool-policy enforcement, and heartbeat
+ * session lifecycle, OAuth 2.1 flows, and heartbeat
  * keep-alive — all while remaining stateless across serverless invocations.
  *
  * @module sse-handler
@@ -48,10 +48,6 @@ import {
   CallToolResult,
   InputRequiredCallOptions,
   InputRequiredResult,
-  SetToolPolicyParams,
-  SetToolPolicyResult,
-  GetToolPolicyParams,
-  GetToolPolicyResult,
   UpdateSessionParams,
   UpdateSessionResult,
 } from '../../shared/types.js';
@@ -60,14 +56,7 @@ import { isConnectionEvent, isRpcResponseEvent } from '../../shared/event-routin
 import { parseOAuthState } from '../../shared/utils.js';
 import { McpClient, mergeMcpSdkClientOptions, type McpSdkClientOptions } from '../mcp/client.js';
 import { sessions, generateServerId, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
-import {
-  createToolId,
-  isToolAllowed,
-  normalizeToolPolicyForUpdate,
-  validateToolPolicyAgainstTools,
-  filterToolsByPolicy,
-} from '../storage/tool-policy.js';
-import type { McpMiddleware } from '../mcp/tool-call-middleware.js';
+import type { McpMiddleware } from '../mcp/middleware.js';
 import { runWithCodeVerifierState, type DpopProviderOption } from '../mcp/storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from '../mcp/url-policy.js';
 
@@ -367,8 +356,6 @@ export class SSEConnectionManager {
       case 'reconnect':     return this.reconnect(request.params as ReconnectParams);
       case 'disconnect':    return this.disconnect(request.params as DisconnectParams);
       case 'listTools':     return this.listTools(request.params as SessionParams);
-      case 'setToolPolicy': return this.setToolPolicy(request.params as SetToolPolicyParams);
-      case 'getToolPolicy': return this.getToolPolicy(request.params as GetToolPolicyParams);
       case 'updateSession': return this.updateSession(request.params as UpdateSessionParams);
       case 'callTool':      return this.callTool(request.params as CallToolParams);
       case 'getSession':    return this.getSession(request.params as SessionParams);
@@ -409,7 +396,6 @@ export class SSEConnectionManager {
         createdAt:   s.createdAt,
         updatedAt:   s.updatedAt ?? s.createdAt,
         status:      s.status ?? 'pending',
-        toolPolicy:  s.toolPolicy,
         enabled:     s.enabled ?? true,
         protocolVersion: s.serverOptions?.transport?.protocolVersion ?? null,
         discoverResult: s.serverOptions?.discoverResult ?? null,
@@ -675,80 +661,16 @@ export class SSEConnectionManager {
   }
 
   // -----------------------------------------------------------------------
-  // Tool Discovery & Policy
+  // Tool Discovery
   // -----------------------------------------------------------------------
 
   /**
-   * Returns all raw tools annotated with their effective policy state
-   * for display in the management UI.
-   */
-  private async getToolPolicy(
-    params: GetToolPolicyParams,
-  ): Promise<GetToolPolicyResult> {
-    const session = await this.requireSession(params.sessionId);
-    const client  = await this.getOrCreateClient(params.sessionId);
-    const allTools = await client.fetchTools();
-
-    const policy = session.toolPolicy ?? {
-      mode: 'all' as const,
-      toolIds: [],
-      updatedAt: session.updatedAt ?? session.createdAt,
-    };
-
-    const serverId = session.serverId ?? 'unknown';
-    const tools = allTools.map((t) => ({
-      ...t,
-      toolId:  createToolId(serverId, t.name),
-      allowed: isToolAllowed(policy, t.name, session.serverId),
-    }));
-
-    return {
-      toolPolicy:        policy,
-      tools,
-      toolCount:         tools.length,
-      allowedToolCount:  tools.filter((t) => t.allowed).length,
-    };
-  }
-
-  /**
-   * Returns the policy-filtered tool list for a session.
+   * Returns the tool list for a session (running any configured `onListTools` middlewares).
    */
   private async listTools(params: SessionParams): Promise<ListToolsRpcResult> {
-    const client: BaseClient = await this.getOrCreateClient(params.sessionId);
-    const result = await client.listTools({ filtered: true });
-    if (client instanceof McpClient) {
-      return { tools: result.tools };
-    }
-    const session = await sessions.get(this.userId, params.sessionId);
-    const serverId = client.session?.serverId ?? session?.serverId;
-    return {
-      tools: session?.toolPolicy
-        ? filterToolsByPolicy(result.tools, session.toolPolicy, serverId)
-        : result.tools,
-    };
-  }
-
-  /**
-   * Persists a new tool access policy and returns the updated filtered
-   * tool list in the RPC response.
-   *
-   * @throws {Error} If the session does not exist or the policy references
-   *                 tool IDs that don't match any known tool.
-   */
-  private async setToolPolicy(
-    params: SetToolPolicyParams,
-  ): Promise<SetToolPolicyResult> {
-    const session = await this.requireSession(params.sessionId);
-    const client  = await this.getOrCreateClient(params.sessionId);
-    const allTools = await client.fetchTools();
-
-    const policy = normalizeToolPolicyForUpdate(params.toolPolicy);
-    validateToolPolicyAgainstTools(policy, allTools, session.serverId);
-    await sessions.update(this.userId, params.sessionId, { toolPolicy: policy });
-
-    const filtered = filterToolsByPolicy(allTools, policy, client.session?.serverId ?? session.serverId);
-
-    return { success: true, toolPolicy: policy, tools: filtered, toolCount: filtered.length };
+    const client = await this.getOrCreateClient(params.sessionId);
+    const result = await client.listTools();
+    return { tools: result.tools };
   }
 
   /**
@@ -786,7 +708,7 @@ export class SSEConnectionManager {
    * Proxies a tool invocation to the remote MCP server.
    *
    * Resolves (or creates) the transport for the given session, runs the call
-   * through the client's middleware and tool-policy pipeline, and injects
+   * through the client's middleware pipeline, and injects
    * `sessionId` into the result metadata so the client can route the response
    * without scanning all sessions.
    */
@@ -1068,7 +990,7 @@ export class SSEConnectionManager {
    * Discovers all capabilities (tools, prompts, resources, resource templates)
    * from the remote MCP server and emits a single `capabilities_discovered` event.
    *
-   * Tools are filtered by the session's allow/deny policy before emission.
+   * Tools are passed through any configured `onListTools` middlewares before emission.
    */
   private async discoverAllCapabilities(
     sessionId: string,
@@ -1079,7 +1001,7 @@ export class SSEConnectionManager {
 
     const rawCaps = await client.discoverCapabilities();
 
-    const filteredResult = await client.listTools({ filtered: true });
+    const filteredResult = await client.listTools();
 
     this.sendEvent({
       type: 'capabilities_discovered',
