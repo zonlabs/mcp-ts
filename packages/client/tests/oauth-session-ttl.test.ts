@@ -64,7 +64,7 @@ async function createPendingSession(client: McpClient) {
       callbackUrl: (client as any).config.callbackUrl,
       serverOptions: { transport: { type: (client as any).config.transport?.type || 'streamable-http' } },
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
     });
   }
 }
@@ -141,7 +141,7 @@ test.describe('McpClient session expiration lifecycle', () => {
     expectNoCallerTtl(mockStorage);
 
     const session = await sessions.get('user-2', 's-2');
-    expect(session?.status).toBe('pending');
+    expect(session?.status).toBe('auth_required');
     expectPendingExpiration((session as any)?.expiresAt);
   });
 

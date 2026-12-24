@@ -21,7 +21,7 @@ export interface OAuthState {
     clientId?: string;
 }
 
-export type SessionStatus = 'pending' | 'active';
+export type SessionStatus = 'active' | 'auth_required' | 'error';
 
 export type StoredMcpTransportType = 'sse' | 'streamable-http';
 
@@ -77,9 +77,10 @@ export interface Session {
     headers?: Record<string, string>;
     authUrl?: string | null;
     /**
-     * Session status marker used for lifecycle cleanup:
-     * - pending: short-lived intermediate/auth-pending session state
-     * - active: restorable session after successful connection/auth completion
+     * Session status marker used for lifecycle cleanup and UI derivation:
+     * - active: authorized and restorable
+     * - auth_required: awaiting OAuth or re-authentication (expires after STATE_EXPIRATION_MS)
+     * - error: last connection/auth attempt failed (expires after STATE_EXPIRATION_MS)
      */
     status?: SessionStatus;
     /** When false, the session is excluded from agent tool discovery and RPC access. Defaults to true. */

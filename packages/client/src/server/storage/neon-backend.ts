@@ -94,7 +94,7 @@ export class NeonStorageBackend implements SessionStore {
             userId: row.user_id,
             headers: decryptObject(row.headers),
             authUrl: row.auth_url ?? undefined,
-            status: row.status ?? 'pending',
+            status: row.status ?? 'auth_required',
             clientInformation: decryptObject(row.client_information),
             tokens: decryptObject(row.tokens),
             discoveryState: decryptObject(row.discovery_state),
@@ -121,7 +121,7 @@ export class NeonStorageBackend implements SessionStore {
         const { sessionId, userId } = session;
         if (!sessionId || !userId) throw new Error('userId and sessionId required');
 
-        const status = session.status ?? 'pending';
+        const status = session.status ?? 'auth_required';
         const createdAt = new Date(session.createdAt || Date.now()).toISOString();
         const updatedAt = new Date(session.updatedAt ?? session.createdAt ?? Date.now()).toISOString();
         const createdAtMs = new Date(createdAt).getTime();
@@ -169,7 +169,7 @@ export class NeonStorageBackend implements SessionStore {
         }
 
         const updatedSession = { ...currentSession, ...data };
-        const status = updatedSession.status ?? 'pending';
+        const status = updatedSession.status ?? 'auth_required';
         const expiresAt = resolveSessionExpiresAt(status);
 
         const shouldUpdateSession = (

@@ -909,9 +909,9 @@ export class McpClient {
       await this._store.create({
         ...this.storageSession,
         updatedAt,
-        status: 'pending',
+        status: 'auth_required',
       });
-      this._persistedStatus = 'pending';
+      this._persistedStatus = 'auth_required';
     } else if (!this._persistedStatus && existingSession.status) {
       this._persistedStatus = existingSession.status;
     }
@@ -1199,7 +1199,7 @@ export class McpClient {
           timestamp: Date.now(),
           id: nanoid(),
         });
-        await this.saveSession('pending');
+        await this.saveSession('auth_required');
 
         if (this.config.serverId) {
           this._onConnectionEvent.fire({
@@ -1291,7 +1291,7 @@ export class McpClient {
       this._authorizationRounds = completeAuthorizationRound(this._authorizationRounds, state);
       // Persist completed authorization round immediately before tryConnect() so a
       // post-exchange 401/failure cannot lose the round counter or wipe an active session.
-      await this.saveSession(this._persistedStatus ?? 'pending');
+      await this.saveSession(this._persistedStatus ?? 'auth_required');
 
       this.emitStateChange('AUTHENTICATED');
       this.emitStateChange('CONNECTING');

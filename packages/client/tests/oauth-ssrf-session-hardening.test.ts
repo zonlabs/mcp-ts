@@ -196,7 +196,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
     });
 
     const provider = new StorageOAuthClientProvider({
@@ -314,7 +314,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         authorizationRounds: {
           latest: 'tools',
@@ -763,7 +763,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         authorizationRounds: {
           latest: 'write',
@@ -805,7 +805,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         authorizationRounds: {
           latest: 'read',

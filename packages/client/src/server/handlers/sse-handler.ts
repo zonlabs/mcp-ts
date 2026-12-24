@@ -395,7 +395,7 @@ export class SSEConnectionManager {
         serverOptions: s.serverOptions ?? null,
         createdAt:   s.createdAt,
         updatedAt:   s.updatedAt ?? s.createdAt,
-        status:      s.status ?? 'pending',
+        status:      s.status ?? 'auth_required',
         enabled:     s.enabled ?? true,
         protocolVersion: s.serverOptions?.transport?.protocolVersion ?? null,
         discoverResult: s.serverOptions?.discoverResult ?? null,
@@ -474,7 +474,7 @@ export class SSEConnectionManager {
 
     const existing = await this.findExistingSession(serverId, params.serverUrl);
     if (existing) {
-      if (existing.status === 'pending') {
+      if (existing.status === 'auth_required') {
         const metadata = await this.getResolvedClientMetadata();
         const client = this.restoreClient(existing, metadata);
         this.cacheClient(existing.sessionId, client);

@@ -37,7 +37,7 @@ test.describe('MemoryStorageBackend', () => {
             await storage.create(session);
 
             let retrieved = await storage.get(session.userId, session.sessionId);
-            expect(retrieved?.status).toBe('pending');
+            expect(retrieved?.status).toBe('auth_required');
             expect(retrieved?.expiresAt).toBeGreaterThan(Date.now());
 
             await storage.update(session.userId, session.sessionId, { status: 'active' });

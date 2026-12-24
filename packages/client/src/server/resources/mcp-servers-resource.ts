@@ -313,7 +313,7 @@ export class McpServersResource {
         providerAuthUrl = (mcpClient.oauthProvider as any)?.authUrl;
         const hasAuthUrl = Boolean(authRedirectUrl || providerAuthUrl);
         if (hasAuthUrl) {
-          session.status = 'pending';
+          session.status = 'auth_required';
         } else {
           session.status = 'active';
           if (session.metadata?.lastError) {
@@ -325,7 +325,7 @@ export class McpServersResource {
         providerAuthUrl = (mcpClient.oauthProvider as any)?.authUrl;
         const hasAuthUrl = Boolean(authRedirectUrl || providerAuthUrl);
         if (hasAuthUrl) {
-          session.status = 'pending';
+          session.status = 'auth_required';
         } else {
           const isAuthError =
             err?.message?.toLowerCase().includes('unauthorized') ||
@@ -337,7 +337,7 @@ export class McpServersResource {
             ...(session.metadata || {}),
             lastError: err?.message || (isAuthError ? 'Authentication required for MCP server' : 'Server unreachable'),
           };
-          session.status = 'pending';
+          session.status = isAuthError ? 'auth_required' : 'error';
         }
       } finally {
         // Always disconnect the temporary probe client — it is not pooled
@@ -383,7 +383,7 @@ export class McpServersResource {
     }
 
     const result = toMcpServer(persisted);
-    if (resolvedAuthUrl && session.status === 'pending') {
+    if (resolvedAuthUrl && session.status === 'auth_required') {
       result.status = {
         state: 'auth_required',
         authorizationUrl: resolvedAuthUrl,

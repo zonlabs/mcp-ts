@@ -5,7 +5,7 @@ import {
 } from '../../shared/constants.js';
 import type { Session, SessionStatus } from './types.js';
 
-export function resolveSessionExpiresAt(status: SessionStatus = 'pending', referenceTime = Date.now()): number | null {
+export function resolveSessionExpiresAt(status: SessionStatus = 'auth_required', referenceTime = Date.now()): number | null {
     return status === 'active' ? null : referenceTime + STATE_EXPIRATION_MS;
 }
 
@@ -18,7 +18,7 @@ export function resolveSessionRedisTtlSeconds(session: Pick<Session, 'status'>):
 export function normalizeNewSession(session: Session, now = Date.now()): Session {
     const createdAt = session.createdAt || now;
     const updatedAt = session.updatedAt ?? createdAt;
-    const status = session.status ?? 'pending';
+    const status = session.status ?? 'auth_required';
 
     return {
         ...session,
@@ -40,7 +40,7 @@ export function mergeSessionUpdate(
         ...data,
         updatedAt,
     };
-    const status = updated.status ?? 'pending';
+    const status = updated.status ?? 'auth_required';
 
     return {
         ...updated,
@@ -52,7 +52,7 @@ export function mergeSessionUpdate(
 export function normalizeStoredSession(session: Session): Session {
     const createdAt = session.createdAt || Date.now();
     const updatedAt = session.updatedAt ?? createdAt;
-    const status = session.status ?? 'pending';
+    const status = session.status ?? 'auth_required';
     const expiresAt = status === 'active'
         ? null
         : session.expiresAt ?? resolveSessionExpiresAt(status, createdAt);

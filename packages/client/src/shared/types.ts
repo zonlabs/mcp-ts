@@ -282,7 +282,7 @@ export type ToolInfo = {
 
 // Transport type
 export type TransportType = 'sse' | 'streamable-http';
-export type SessionStatus = 'pending' | 'active';
+export type SessionStatus = 'active' | 'auth_required' | 'error';
 
 // SSE/RPC types
 export type McpRpcMethod =

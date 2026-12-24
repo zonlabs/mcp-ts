@@ -48,7 +48,7 @@ export class SupabaseStorageBackend implements SessionStore {
             userId: row.user_id,
             headers: decryptObject(row.headers),
             authUrl: row.auth_url,
-            status: row.status ?? 'pending',
+            status: row.status ?? 'auth_required',
             clientInformation: decryptObject(row.client_information),
             tokens: decryptObject(row.tokens),
             discoveryState: decryptObject(row.discovery_state),
@@ -75,7 +75,7 @@ export class SupabaseStorageBackend implements SessionStore {
         const { sessionId, userId } = session;
         if (!sessionId || !userId) throw new Error('userId and sessionId required');
 
-        const status = session.status ?? 'pending';
+        const status = session.status ?? 'auth_required';
         const createdAt = new Date(session.createdAt || Date.now()).toISOString();
         const updatedAt = new Date(session.updatedAt ?? session.createdAt ?? Date.now()).toISOString();
         const expiresAt = resolveSessionExpiresAt(status, new Date(createdAt).getTime());
@@ -121,7 +121,7 @@ export class SupabaseStorageBackend implements SessionStore {
         if ('serverOptions' in data) updateData.server_options = data.serverOptions ?? null;
         if ('callbackUrl' in data) updateData.callback_url = data.callbackUrl;
         if ('status' in data) {
-            const status = data.status ?? 'pending';
+            const status = data.status ?? 'auth_required';
             const expiresAt = resolveSessionExpiresAt(status);
             updateData.status = status;
             updateData.expires_at = expiresAt === null ? null : new Date(expiresAt).toISOString();

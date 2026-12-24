@@ -29,7 +29,7 @@ export function deriveStatus(session: Session): McpServerConnectionStatus {
     session.discoveryState ||
     session.authUrl ||
     session.metadata?.oauthConfig ||
-    (session.status === 'pending' && !session.metadata?.lastError) ||
+    (session.status === 'auth_required' && !session.metadata?.lastError) ||
     session.serverOptions?.clientMetadataUrl ||
     session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
   );
@@ -77,7 +77,7 @@ export function deriveAuth(session: Session): McpServerAuth {
     session.discoveryState ||
     session.authUrl ||
     session.metadata?.oauthConfig ||
-    (session.status === 'pending' && !session.metadata?.lastError) ||
+    (session.status === 'auth_required' && !session.metadata?.lastError) ||
     session.serverOptions?.clientMetadataUrl ||
     session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
   );
@@ -245,7 +245,7 @@ export function toSession(params: McpServersCreateParameters): Session {
       userId: params.userId,
       enabled: params.enabled !== false,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
-      status: params.auth?.type === 'oauth' ? 'pending' : 'active',
+      status: params.auth?.type === 'oauth' ? 'auth_required' : 'active',
       metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
       clientId,
       createdAt: now,

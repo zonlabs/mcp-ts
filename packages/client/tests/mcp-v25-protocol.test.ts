@@ -285,7 +285,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       serverUrl: 'https://example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         transport: { type: 'sse', redirectPolicy: 'follow' },
         clientMetadataUrl: 'https://app.example.com/cimd.json',
@@ -308,7 +308,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
     // Runtime metadata (dpop, logger, extensions) from handler is preserved
     expect((restored as any).config.dpop).toBe(dpopSession);
     expect((restored as any).config.logger).toBe(logger);
-    expect((restored as any).config.session?.status).toBe('pending');
+    expect((restored as any).config.session?.status).toBe('auth_required');
 
     // Verify getSession resolves metadata and finishAuth preserves serverOptions
     const originalConnect = McpClient.prototype.connect;
@@ -367,7 +367,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       serverUrl: 'https://example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         transport: { type: 'streamable-http', redirectPolicy: 'follow' },
         priorDiscovery: { kind: 'legacy' },
@@ -393,7 +393,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
         serverUrl: 'https://example.com/mcp',
         callbackUrl: 'https://app.example.com/callback',
         createdAt: Date.now(),
-        status: 'pending',
+        status: 'auth_required',
       },
     });
 
@@ -544,7 +544,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       serverUrl: 'https://mcp.example.com',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
     });
 
     // 1. Default provider omits optional hooks
@@ -723,7 +723,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       serverUrl: 'https://example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         transport: { type: 'sse', redirectPolicy: 'follow' },
         clientMetadataUrl: 'https://app.example.com/cimd.json',
