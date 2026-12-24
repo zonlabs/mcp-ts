@@ -83,15 +83,28 @@ await sessions.update('user-456', 'sess-123', {
 
 ## Enforcing Policies at Runtime
 
-Use the `ToolPolicyGateway` — it wraps a client and enforces the session's policy before every tool call:
+Tool policy enforcement is built into `McpClient` via the outermost `toolPolicyMiddleware` — no wrapper class is needed:
 
 ```typescript
-import { ToolPolicyGateway } from '@mcp-ts/client';
+// Throws ToolPolicyError if the tool is not allowed by the session policy
+const result = await client.callTool('get_weather', { city: 'Tokyo' });
 
-const gateway = new ToolPolicyGateway(client, toolPolicy);
-
-// Throws if the tool is not allowed by the policy
-const result = await gateway.callTool('get_weather', { city: 'Tokyo' });
+// Pass { filtered: true } to exclude tools denied by the session policy
+const { tools } = await client.listTools({ filtered: true });
 ```
 
-The gateway also filters `listTools()` results to only return allowed tools.
+You can also pass FastMCP-style `McpMiddleware` objects (with optional `onCallTool` and `onListTools` hooks) via the `middlewares` option on `Client`, `McpClient`, `McpManager`, `SSEHandlerOptions`, or `McpServersResource`:
+
+```typescript
+const auditMiddleware: McpMiddleware = {
+  async onCallTool(ctx, next) {
+    console.log('calling tool:', ctx.toolName);
+    return await next(ctx);
+  },
+  async onListTools(ctx, next) {
+    const result = await next(ctx);
+    console.log('listed tools:', result.tools.length);
+    return result;
+  },
+};
+```

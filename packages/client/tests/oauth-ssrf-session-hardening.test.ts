@@ -897,7 +897,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
   // 6. Stateless MCP 2026-07-28 input_required / elicitation round-trips
   // -------------------------------------------------------------------------
 
-  test('stateless 2026-07-28 input_required works end-to-end across McpClient, ToolPolicyGateway, SSEConnectionManager, McpServersResource, and SSEClient', async () => {
+  test('stateless 2026-07-28 input_required works end-to-end across McpClient, ToolCallMiddleware, SSEConnectionManager, McpServersResource, and SSEClient', async () => {
     // Re-exports & browser-safe type guard
     expect(typeof withInputRequired).toBe('function');
     expect(typeof getSupportedElicitationModes).toBe('function');

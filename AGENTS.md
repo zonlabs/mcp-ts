@@ -25,7 +25,7 @@ mcp-ts/
       src/
         server/
           storage/      # pluggable backends: neon, supabase, sqlite, redis, memory, file
-          mcp/          # oauth-client, storage-oauth-provider, tool-policy-gateway
+          mcp/          # client, manager, storage-oauth-provider, tool-call-middleware
           handlers/     # sse-handler, nextjs-handler
         client/
           react/        # useMcp hook, McpAppRenderer, OAuth popup

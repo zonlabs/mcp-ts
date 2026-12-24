@@ -21,12 +21,13 @@ import {
   fetchWithinUrlPolicy,
   validateUrlPolicy,
 } from './url-policy.js';
-import { filterToolsByPolicy } from '../storage/tool-policy.js';
 import {
-  composeToolCallMiddleware,
+  composeMiddleware,
+  getHookMiddlewares,
   toolPolicyMiddleware,
+  type ListToolsContext,
+  type McpMiddleware,
   type ToolCallContext,
-  type ToolCallMiddleware,
 } from './tool-call-middleware.js';
 import { isTransportNotImplemented } from './errors.js';
 import { Emitter, type McpConnectionEvent, type McpObservabilityEvent, type McpConnectionState } from '../../shared/events.js';
@@ -232,10 +233,10 @@ export interface MCPOAuthClientOptions {
    */
   urlPolicy?: UrlPolicy | false;
   /**
-   * Composable middlewares applied to every `callTool()` invocation
-   * (executed inside the built-in `toolPolicyMiddleware`).
+   * Composable hook-based middlewares applied to `McpClient` operations
+   * (`onCallTool`, `onListTools`), executed inside the built-in `toolPolicyMiddleware`.
    */
-  middlewares?: readonly ToolCallMiddleware[];
+  middlewares?: readonly McpMiddleware[];
   /**
    * Maximum completed OAuth / step-up authorization rounds allowed per scope set within
    * the sliding window before failing to break infinite auth loops.
@@ -298,7 +299,7 @@ export class McpClient {
   private _restoredListSubscription: McpSubscription | undefined;
   private _persistedStatus: SessionStatus | undefined;
   private _store!: SessionStore;
-  private readonly middlewares: readonly ToolCallMiddleware[];
+  private readonly middlewares: readonly McpMiddleware[];
 
   /** Event emitters for connection lifecycle */
   private readonly _onConnectionEvent = new Emitter<McpConnectionEvent>();
@@ -1484,19 +1485,24 @@ export class McpClient {
     this.emitStateChange('DISCOVERING');
 
     try {
-      const rawTools = await this.fetchTools();
-      let tools = rawTools;
-      if (options?.filtered) {
-        const session = await this._store.get(this.config.userId, this.config.sessionId);
-        if (session?.toolPolicy) {
-          tools = filterToolsByPolicy(rawTools, session.toolPolicy, this.config.serverId ?? session.serverId);
-        }
-      }
+      const session = (await this._store.get(this.config.userId, this.config.sessionId)) ?? undefined;
+      const ctx: ListToolsContext = {
+        userId: this.config.userId,
+        sessionId: this.config.sessionId,
+        serverId: this.config.serverId ?? session?.serverId,
+        session,
+        filtered: options?.filtered,
+      };
+      const execute = composeMiddleware(
+        getHookMiddlewares(this.middlewares, 'onListTools'),
+        async () => ({ tools: await this.fetchTools() }),
+      );
+      const result = await execute(ctx);
 
       this.emitStateChange('READY');
-      this.emitProgress(`Discovered ${tools.length} tools`);
+      this.emitProgress(`Discovered ${result.tools.length} tools`);
 
-      return { tools };
+      return result;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to list tools';
       this.emitError(errorMessage, 'validation');
@@ -1564,8 +1570,8 @@ export class McpClient {
       bypassPolicy: options?.bypassPolicy,
     };
 
-    const execute = composeToolCallMiddleware(
-      this.middlewares,
+    const execute = composeMiddleware(
+      getHookMiddlewares(this.middlewares, 'onCallTool'),
       (finalCtx) => this.executeToolCall(finalCtx),
     );
 

@@ -17,6 +17,7 @@ import type { OAuthClientProvider, SdkLogger, StoredOAuthTokens } from '@modelco
 import type { McpConnectionEvent, McpObservabilityEvent } from '../../shared/events.js';
 import {
   validateInputRequiredOptions,
+  type BaseClient,
   type McpRpcRequest,
   type McpRpcResponse,
   type ConnectParams,
@@ -66,7 +67,7 @@ import {
   validateToolPolicyAgainstTools,
   filterToolsByPolicy,
 } from '../storage/tool-policy.js';
-import type { ToolCallMiddleware } from '../mcp/tool-call-middleware.js';
+import type { McpMiddleware } from '../mcp/tool-call-middleware.js';
 import { runWithCodeVerifierState, type DpopProviderOption } from '../mcp/storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from '../mcp/url-policy.js';
 
@@ -130,8 +131,8 @@ export interface SSEHandlerOptions {
    * Pass a custom `UrlPolicy` or `false` to disable.
    */
   urlPolicy?: UrlPolicy | false;
-  /** Composable middlewares applied to every `tools/call` on managed `McpClient` instances. */
-  middlewares?: readonly ToolCallMiddleware[];
+  /** Composable hook-based middlewares applied to managed `McpClient` instances. */
+  middlewares?: readonly McpMiddleware[];
 }
 
 // ---------------------------------------------------------------------------
@@ -713,7 +714,7 @@ export class SSEConnectionManager {
    * Returns the policy-filtered tool list for a session.
    */
   private async listTools(params: SessionParams): Promise<ListToolsRpcResult> {
-    const client = await this.getOrCreateClient(params.sessionId);
+    const client: BaseClient = await this.getOrCreateClient(params.sessionId);
     const result = await client.listTools({ filtered: true });
     if (client instanceof McpClient) {
       return { tools: result.tools };

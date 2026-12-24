@@ -60,7 +60,7 @@ import {
   toSessionPatch,
 } from './transformers.js';
 import { filterToolsByPolicy } from '../storage/tool-policy.js';
-import type { ToolCallMiddleware } from '../mcp/tool-call-middleware.js';
+import type { McpMiddleware } from '../mcp/tool-call-middleware.js';
 import { ToolPolicyError } from '../../shared/errors.js';
 
 
@@ -78,8 +78,8 @@ export interface McpServersResourceOptions {
   dpop?: DpopProviderOption;
   /** Outbound URL / SSRF policy enforced on server URLs, OAuth discovery, and redirect hops. */
   urlPolicy?: UrlPolicy | false;
-  /** Composable middlewares applied to every `tools/call` on managed `McpClient` instances. */
-  middlewares?: readonly ToolCallMiddleware[];
+  /** Composable hook-based middlewares applied to managed `McpClient` instances. */
+  middlewares?: readonly McpMiddleware[];
 }
 
 /**
@@ -94,7 +94,7 @@ export class McpServersResource {
   private readonly scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   private readonly dpop?: DpopProviderOption;
   private readonly urlPolicy?: UrlPolicy | false;
-  private readonly middlewares?: readonly ToolCallMiddleware[];
+  private readonly middlewares?: readonly McpMiddleware[];
   private readonly clientPool = new Map<string, McpClient>();
 
   constructor(options: McpServersResourceOptions = {}) {

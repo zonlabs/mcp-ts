@@ -5,6 +5,7 @@ import { McpClient } from '../src/server/mcp/client';
 import {
   toolPolicyMiddleware,
   composeToolCallMiddleware,
+  type McpMiddleware,
   type ToolCallMiddleware,
 } from '../src/server/mcp/tool-call-middleware';
 import { McpManager } from '../src/server/mcp/manager';
@@ -29,7 +30,7 @@ function activeSession(overrides: Record<string, unknown> = {}) {
 function createWiredMcpClient(
   storage: MemoryStorageBackend,
   options: {
-    middlewares?: readonly ToolCallMiddleware[];
+    middlewares?: readonly McpMiddleware[];
     onCallTool?: (params: { name: string; arguments?: Record<string, unknown> }, callOpts?: unknown) => Promise<unknown>;
   } = {},
 ) {
@@ -90,7 +91,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     };
 
     const client = createWiredMcpClient(storage, {
-      middlewares: [mwA, mwB],
+      middlewares: [{ onCallTool: mwA }, { onCallTool: mwB }],
       onCallTool: async () => {
         trace.push('terminal');
         return { content: [{ type: 'text', text: 'ok' }] };
@@ -126,7 +127,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     };
 
     const client = createWiredMcpClient(storage, {
-      middlewares: [swallowAllMw],
+      middlewares: [{ onCallTool: swallowAllMw }],
       onCallTool: async () => {
         downstreamCalls += 1;
         return { content: [{ type: 'text', text: 'called' }] };
@@ -164,7 +165,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     };
 
     const client = createWiredMcpClient(storage, {
-      middlewares: [normalizeQueryMw],
+      middlewares: [{ onCallTool: normalizeQueryMw }],
       onCallTool: async (params) => {
         receivedArgs = params.arguments;
         return { content: [{ type: 'text', text: 'ok' }] };
@@ -194,7 +195,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     };
 
     const client = createWiredMcpClient(storage, {
-      middlewares: [sqlGuardMw],
+      middlewares: [{ onCallTool: sqlGuardMw }],
       onCallTool: async () => {
         downstreamCalls += 1;
         return { content: [{ type: 'text', text: 'executed' }] };
@@ -228,7 +229,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     };
 
     const client = createWiredMcpClient(storage, {
-      middlewares: [redactSecretsMw],
+      middlewares: [{ onCallTool: redactSecretsMw }],
       onCallTool: async () => ({
         content: [{ type: 'text', text: 'token=sk-secret123456' }],
       }),
@@ -269,7 +270,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     };
 
     const client = createWiredMcpClient(storage, {
-      middlewares: [retryMw],
+      middlewares: [{ onCallTool: retryMw }],
       onCallTool: async () => inputRequiredPayload,
     });
 
@@ -307,7 +308,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     };
 
     const client = createWiredMcpClient(storage, {
-      middlewares: [retryMw, blockMw],
+      middlewares: [{ onCallTool: retryMw }, { onCallTool: blockMw }],
       onCallTool: async () => {
         downstreamAttempts += 1;
         if (downstreamAttempts === 1) {
@@ -327,7 +328,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
       return await blockMw(ctx, next);
     };
     const client2 = createWiredMcpClient(storage, {
-      middlewares: [retryMw, countingBlockMw],
+      middlewares: [{ onCallTool: retryMw }, { onCallTool: countingBlockMw }],
     });
 
     await expect(client2.callTool('run_query', {})).rejects.toBeInstanceOf(ToolPolicyError);
@@ -348,9 +349,11 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     const seen: string[] = [];
     const client = createWiredMcpClient(storage, {
       middlewares: [
-        async (ctx, next) => {
-          seen.push(`${ctx.serverId}::${ctx.toolName}`);
-          return await next(ctx);
+        {
+          onCallTool: async (ctx, next) => {
+            seen.push(`${ctx.serverId}::${ctx.toolName}`);
+            return await next(ctx);
+          },
         },
       ],
     });
@@ -376,7 +379,61 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     expect(listToolsCalls).toBe(0);
   });
 
-  test('composeToolCallMiddleware works directly with toolPolicyMiddleware', async () => {
+  test('supports FastMCP-style onListTools hooks and applies toolPolicyMiddleware outermost', async () => {
+    const storage = new MemoryStorageBackend();
+    _setStorageInstanceForTesting(storage);
+    await storage.create(activeSession({
+      toolPolicy: {
+        mode: 'allowlist',
+        toolIds: ['github::get_issue', 'github::run_query'],
+        updatedAt: Date.now(),
+      },
+    }) as any);
+
+    const trace: string[] = [];
+    const seenByUserHook: string[] = [];
+
+    const auditMw: McpMiddleware = {
+      async onListTools(ctx, next) {
+        trace.push('audit:before');
+        const res = await next(ctx);
+        seenByUserHook.push(...res.tools.map((t) => t.name));
+        trace.push('audit:after');
+        return {
+          ...res,
+          tools: res.tools.filter((t) => t.name !== 'run_query'),
+        };
+      },
+      async onCallTool(ctx, next) {
+        trace.push(`call:${ctx.toolName}`);
+        return await next(ctx);
+      },
+    };
+
+    const client = createWiredMcpClient(storage, {
+      middlewares: [auditMw],
+    });
+
+    // Unfiltered listTools still runs user onListTools hook, policy does not filter
+    const unfiltered = await client.listTools();
+    expect(unfiltered.tools.map((t) => t.name)).toEqual(['get_issue', 'create_issue']);
+
+    seenByUserHook.length = 0;
+    trace.length = 0;
+
+    // Filtered listTools applies both user onListTools hook and outermost toolPolicyMiddleware.
+    // Because toolPolicyMiddleware wraps the user hook on the way out, the user hook sees the
+    // upstream list first and cannot re-introduce tools blocked by policy.
+    const filtered = await client.listTools({ filtered: true });
+    expect(filtered.tools.map((t) => t.name)).toEqual(['get_issue']);
+    expect(seenByUserHook).toEqual(['get_issue', 'create_issue', 'run_query']);
+    expect(trace).toEqual(['audit:before', 'audit:after']);
+
+    await client.callTool('get_issue', { id: 1 });
+    expect(trace).toEqual(['audit:before', 'audit:after', 'call:get_issue']);
+  });
+
+  test('composeToolCallMiddleware works directly with toolPolicyMiddleware.onCallTool', async () => {
     const session = activeSession({
       toolPolicy: {
         mode: 'denylist',
@@ -386,7 +443,7 @@ test.describe('ToolCallMiddleware pipeline on McpClient', () => {
     }) as any;
 
     const execute = composeToolCallMiddleware(
-      [toolPolicyMiddleware],
+      [toolPolicyMiddleware.onCallTool!],
       async () => ({ content: [{ type: 'text', text: 'ok' }] }),
     );
 

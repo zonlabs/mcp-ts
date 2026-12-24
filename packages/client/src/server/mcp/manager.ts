@@ -4,7 +4,7 @@ import type { DpopProviderOption } from './storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from './url-policy.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
 import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
-import type { ToolCallMiddleware } from './tool-call-middleware.js';
+import type { McpMiddleware } from './tool-call-middleware.js';
 import { ToolPolicyError } from '../../shared/errors.js';
 
 // ---------------------------------------------------------------------------
@@ -100,11 +100,11 @@ export interface McpManagerOptions {
     urlPolicy?: UrlPolicy | false;
 
     /**
-     * Composable middlewares applied to every `tools/call` routed through
+     * Composable hook-based middlewares applied to operations routed through
      * managed `McpClient` instances (executed inside the built-in
      * `toolPolicyMiddleware`).
      */
-    middlewares?: readonly ToolCallMiddleware[];
+    middlewares?: readonly McpMiddleware[];
 }
 
 /** @internal */
