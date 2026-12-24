@@ -3,7 +3,7 @@ title: 'Middleware & Tool Policy'
 description: 'Implement tool policies and cross-cutting hooks using McpMiddleware'
 ---
 
-`@mcp-ts/client` follows a FastMCP-style middleware pattern rather than baking an opinionated tool-policy schema into the core library. Applications implement allowlists, denylists, auditing, argument rewriting, or response redaction using `McpMiddleware` hooks (`onCallTool` and `onListTools`).
+`@mcp-ts/client` follows a hook-based middleware pattern rather than baking an opinionated tool-policy schema into the core library. Applications implement allowlists, denylists, auditing, argument rewriting, or response redaction using `McpMiddleware` hooks (`onCallTool` and `onListTools`).
 
 ## Example: App-Level Tool Policy Middleware
 

@@ -69,7 +69,7 @@ export type ListToolsMiddleware = (
 ) => Promise<ListToolsResult>;
 
 /**
- * FastMCP-style hook-based middleware for `McpClient` operations.
+ * Hook-based middleware for `McpClient` operations.
  *
  * Implement only the hooks you need — each hook runs in onion order
  * (first middleware runs first on the way in, last on the way out).

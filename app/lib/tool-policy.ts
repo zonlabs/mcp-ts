@@ -118,7 +118,7 @@ export function filterToolsByPolicy<T extends { name: string }>(
 }
 
 /**
- * FastMCP-style `McpMiddleware` enforcing `app/`'s per-session tool policy
+ * Hook-based `McpMiddleware` enforcing `app/`'s per-session tool policy
  * stored in `session.metadata.toolPolicy`.
  */
 export function createAppToolPolicyMiddleware(): McpMiddleware {
