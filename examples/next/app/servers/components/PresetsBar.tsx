@@ -53,6 +53,13 @@ export const PRESETS: PresetServer[] = [
     auth: { type: "none" },
     metadata: { category: "knowledge", provider: "health-vietnam" },
   },
+  {
+    name: "Magic Hour",
+    url: "https://mcp.magichour.ai/?profile=core",
+    description: "Create and edit video, images, and audio",
+    auth: { type: "bearer", token: "your-magic-hour-api-key" },
+    metadata: { category: "media", provider: "magic-hour" },
+  },
 ];
 
 interface PresetsBarProps {
