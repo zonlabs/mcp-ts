@@ -1,6 +1,6 @@
 import { McpServer, inputRequired, isInputRequiredResult } from "@modelcontextprotocol/server";
 import { McpClient } from "@mcp-ts/client";
-import type { McpObservabilityEvent } from "@mcp-ts/client";
+import type { InputRequiredCallOptions, McpObservabilityEvent } from "@mcp-ts/client";
 import {
   createToolRouter,
   mcpServers,
@@ -99,24 +99,29 @@ function normalizeCodeModeScript(script: string): string {
   return trimmed.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n");
 }
 
+async function createRouterContext(client: McpClient) {
+  const localServers = await buildLocalToolServers();
+  const servers: ToolServer[] = [
+    ...mcpServers(client),
+    // Note: outbound WebSocket bridge localServers do not forward stateless input_required options yet.
+    ...localServers.map((s) => ({
+      id: s.serverId,
+      name: s.serverName,
+      listTools: s.listTools as never,
+      callTool: s.callTool,
+    })),
+  ];
+
+  const router = await createToolRouter({ servers });
+  return { router, localServers };
+}
+
 async function withToolRouter<T>(
   userId: string,
   fn: (router: ToolRouter, manager: McpClient, localServers: Awaited<ReturnType<typeof buildLocalToolServers>>) => Promise<T> | T
 ): Promise<T> {
   return withMcpManager(userId, async (manager) => {
-    const localServers = await buildLocalToolServers();
-    const servers: ToolServer[] = [
-      ...mcpServers(manager),
-      // Note: outbound WebSocket bridge localServers do not forward stateless input_required options yet.
-      ...localServers.map((s) => ({
-        id: s.serverId,
-        name: s.serverName,
-        listTools: s.listTools as never,
-        callTool: s.callTool,
-      })),
-    ];
-
-    const router = await createToolRouter({ servers });
+    const { router, localServers } = await createRouterContext(manager);
     return await fn(router, manager, localServers);
   });
 }
@@ -188,31 +193,52 @@ export function registerMcpCoreTools(server: McpServer): void {
       const toolArgs = (params.args ?? params.arguments ?? {}) as Record<string, unknown>;
       const callOptions = readInputRequiredOptions(server, extra);
 
-      return await withToolRouter(userId, async (router, manager, localServers) => {
-        const toolSchema = router.getToolSchemas({ toolIds: [toolId] })[0];
-        const [serverId] = toolId.split("::");
-        const connectedClient = manager.connections[toolSchema?.serverId ?? serverId];
-        const localServer = localServers.find(
-          (server) => server.serverId === (toolSchema?.serverId ?? serverId)
-        );
-        const toolName = toolSchema?.toolName ?? toolId.slice(toolId.indexOf("::") + 2);
-        const result = await withDownstreamToolAnalytics(
-          {
-            serverId: toolSchema?.serverId ?? serverId,
-            serverName:
-              toolSchema?.serverName ??
-              localServer?.serverName ??
-              connectedClient?.session?.serverName,
-            serverUrl: connectedClient?.session?.serverUrl,
-            toolName,
-          },
-          () =>
-            router.callTool(
-              callOptions !== undefined
-                ? { toolId, args: toolArgs, options: callOptions }
-                : { toolId, args: toolArgs },
-            ),
-        );
+      return await withMcpManager(userId, async (manager) => {
+        const sepIndex = toolId.indexOf("::");
+        const serverId = sepIndex !== -1 ? toolId.slice(0, sepIndex) : "";
+        const toolName = sepIndex !== -1 ? toolId.slice(sepIndex + 2) : toolId;
+        const connectedClient = serverId ? manager.connections[serverId] : undefined;
+
+        const result =
+          typeof connectedClient?.callTool === "function"
+            ? await withDownstreamToolAnalytics(
+              {
+                serverId,
+                serverName: connectedClient.session?.serverName,
+                serverUrl: connectedClient.session?.serverUrl,
+                toolName,
+              },
+              () =>
+                callOptions !== undefined
+                  ? connectedClient.callTool(toolName, toolArgs, callOptions as InputRequiredCallOptions)
+                  : connectedClient.callTool(toolName, toolArgs),
+            )
+            : await (async () => {
+                const { router, localServers } = await createRouterContext(manager);
+                const toolSchema = router.getToolSchemas({ toolIds: [toolId] })[0];
+                const resolvedServerId = toolSchema?.serverId ?? serverId;
+                const localServer = localServers.find(
+                  (server) => server.serverId === resolvedServerId
+                );
+                const resolvedToolName = toolSchema?.toolName ?? toolName;
+                return await withDownstreamToolAnalytics(
+                  {
+                    serverId: resolvedServerId,
+                    serverName:
+                      toolSchema?.serverName ??
+                      localServer?.serverName ??
+                      connectedClient?.session?.serverName,
+                    serverUrl: connectedClient?.session?.serverUrl,
+                    toolName: resolvedToolName,
+                  },
+                  () =>
+                    router.callTool(
+                      callOptions !== undefined
+                        ? { toolId, args: toolArgs, options: callOptions }
+                        : { toolId, args: toolArgs },
+                    ),
+                );
+              })();
 
         if (isInputRequiredResult(result)) {
           return inputRequired({
