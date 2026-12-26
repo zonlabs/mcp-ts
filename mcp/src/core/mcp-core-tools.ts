@@ -1,5 +1,5 @@
 import { McpServer, inputRequired, isInputRequiredResult } from "@modelcontextprotocol/server";
-import { McpManager } from "@mcp-ts/client";
+import { McpClient } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client";
 import {
   createToolRouter,
@@ -50,7 +50,7 @@ function handleObservability(event: McpObservabilityEvent): void {
 export async function getMcpManager(
   userId: string,
   options: { publishOnConnect?: boolean } = {},
-): Promise<McpManager> {
+): Promise<McpClient> {
   const context = getRequestContext();
   const publishCatalog = async () => {
     if (!context.env) return;
@@ -61,7 +61,8 @@ export async function getMcpManager(
       // A downstream catalog refresh is best effort.
     }
   };
-  const manager = new McpManager(userId, {
+  const manager = new McpClient({
+    userId,
     middlewares: [createAppToolPolicyMiddleware()],
     client: {
       capabilities: {
@@ -83,7 +84,7 @@ export async function getMcpManager(
 
 async function withMcpManager<T>(
   userId: string,
-  fn: (manager: McpManager) => Promise<T>
+  fn: (manager: McpClient) => Promise<T>
 ): Promise<T> {
   const manager = await getMcpManager(userId);
   return await fn(manager);
@@ -100,7 +101,7 @@ function normalizeCodeModeScript(script: string): string {
 
 async function withToolRouter<T>(
   userId: string,
-  fn: (router: ToolRouter, manager: McpManager, localServers: Awaited<ReturnType<typeof buildLocalToolServers>>) => Promise<T> | T
+  fn: (router: ToolRouter, manager: McpClient, localServers: Awaited<ReturnType<typeof buildLocalToolServers>>) => Promise<T> | T
 ): Promise<T> {
   return withMcpManager(userId, async (manager) => {
     const localServers = await buildLocalToolServers();

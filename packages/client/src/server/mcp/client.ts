@@ -295,6 +295,8 @@ export interface MCPOAuthClientOptions {
   onSessionFailed?: (sessionId: string, error: unknown) => void;
   /** Called when a managed session emits a list_changed event in multi-server mode. */
   onListChanged?: (sessionId: string, event: McpListChangedEvent) => void;
+  /** Called for observability events (DB reads/writes, lifecycle, errors) in multi-server mode. */
+  onObservabilityEvent?: (event: McpObservabilityEvent) => void;
 }
 
 export type McpClientOptions = MCPOAuthClientOptions;
@@ -437,6 +439,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
       onSessionEvicted: this.config.onSessionEvicted,
       onSessionFailed: this.config.onSessionFailed,
       onListChanged: this.config.onListChanged,
+      onObservabilityEvent: this.config.onObservabilityEvent,
       client: this.config.client,
       logger: this.config.logger,
       scopeForRefresh: this.config.scopeForRefresh,

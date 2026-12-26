@@ -1,5 +1,5 @@
 import { ToolLoopAgent, InferAgentUIMessage, stepCountIs } from "ai";
-import { McpManager } from "@mcp-ts/client";
+import { McpClient } from "@mcp-ts/client";
 import { createCodeModeRuntime, mcpServers, createCodemodeAITools } from "@mcp-ts/codemode";
 import { getModelConfig } from "./model";
 
@@ -28,16 +28,16 @@ When writing code for 'call_tool_chain':
 // ----------------------------------------------------------------------
 // 2. Client Management (Singleton per userId)
 // ----------------------------------------------------------------------
-const globalForMcp = globalThis as unknown as { mcpClientMap?: Map<string, McpManager> };
+const globalForMcp = globalThis as unknown as { mcpClientMap?: Map<string, McpClient> };
 
-function getMcpClient(userId: string): McpManager {
+function getMcpClient(userId: string): McpClient {
   if (!globalForMcp.mcpClientMap) {
     globalForMcp.mcpClientMap = new Map();
   }
   
   let client = globalForMcp.mcpClientMap.get(userId);
   if (!client) {
-    client = new McpManager(userId);
+    client = new McpClient({ userId });
     globalForMcp.mcpClientMap.set(userId, client);
   }
   

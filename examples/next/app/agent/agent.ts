@@ -1,5 +1,5 @@
 import { ToolLoopAgent, InferAgentUIMessage, stepCountIs } from "ai";
-import { McpManager } from "@mcp-ts/client";
+import { McpClient } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client/shared";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
 import { createAppToolPolicyMiddleware } from "../../../../app/lib/tool-policy";
@@ -20,15 +20,16 @@ If the user denies a tool call, acknowledge their decision and suggest alternati
 // ----------------------------------------------------------------------
 // 2. Client Management (cached per user for long-running servers)
 // ----------------------------------------------------------------------
-// Reusing the `McpManager` instance across requests keeps live
+// Reusing the `McpClient` instance across requests keeps live
 // transport connections alive — `connect()` skips already-connected
 // sessions, so this is safe to call on every request.
-const mcpManagerCache = new Map<string, McpManager>();
+const mcpClientCache = new Map<string, McpClient>();
 
-function getMcpManager(userId: string): McpManager {
-  let connection = mcpManagerCache.get(userId);
+function getMcpClient(userId: string): McpClient {
+  let connection = mcpClientCache.get(userId);
   if (!connection) {
-    connection = new McpManager(userId, {
+    connection = new McpClient({
+      userId,
       middlewares: [createAppToolPolicyMiddleware()],
       client: {
         capabilities: {
@@ -55,7 +56,7 @@ function getMcpManager(userId: string): McpManager {
         }
       },
     });
-    mcpManagerCache.set(userId, connection);
+    mcpClientCache.set(userId, connection);
   }
   return connection;
 }
@@ -92,7 +93,7 @@ function requiresApproval(tool: any, args: any, router: any): boolean {
 // 4. Agent Initialization
 // ----------------------------------------------------------------------
 export async function createMcpAgent(userId: string = process.env.NEXT_PUBLIC_MCP_USER_ID!) {
-  const connection = getMcpManager(userId);
+  const connection = getMcpClient(userId);
 
   // Always call connect to synchronize with the database.
   // safely skips already-connected sessions.

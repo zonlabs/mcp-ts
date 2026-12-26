@@ -56,8 +56,8 @@ vi.mock("../../src/core/request-context", () => ({
 }));
 
 vi.mock("@mcp-ts/client", () => ({
-  McpManager: vi.fn().mockImplementation(function (userId: string) {
-    mockMultiSessionClientConstructor(userId);
+  McpClient: vi.fn().mockImplementation(function (options: { userId: string }) {
+    mockMultiSessionClientConstructor(options.userId);
     return {
       connect: mockMultiConnect,
       disconnect: mockMultiDisconnect,
