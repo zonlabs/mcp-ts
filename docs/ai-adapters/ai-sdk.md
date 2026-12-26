@@ -15,12 +15,12 @@ npm install @mcp-ts/client ai
 ## Usage
 
 ```typescript
-import { McpManager } from '@mcp-ts/client';
+import { McpClient } from '@mcp-ts/client';
 import { AIAdapter } from '@mcp-ts/client/adapters/ai';
 import { streamText } from 'ai';
 import { openai } from '@ai-sdk/openai';
 
-const client = new McpManager('user_123');
+const client = new McpClient({ userId: 'user_123' });
 await client.connect();
 
 const adapter = new AIAdapter(client);

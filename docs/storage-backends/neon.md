@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS public.mcp_sessions (
     headers JSONB,
     auth_url TEXT,
     enabled BOOLEAN DEFAULT true,
-    tool_policy JSONB,
+    metadata JSONB,
     client_information JSONB,
     tokens JSONB,
     code_verifier TEXT,

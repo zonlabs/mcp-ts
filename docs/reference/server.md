@@ -99,14 +99,44 @@ When `transport` is omitted, Streamable HTTP is tried. Automatic SSE fallback is
 
 ---
 
-### `MCPClient`
+### `McpClient`
 
-Direct MCP client class for server-side operations.
+Unified MCP client class for server-side single-server and multi-server operations.
 
 ```typescript
-import { MCPClient } from '@mcp-ts/client';
+import { McpClient } from '@mcp-ts/client';
 
-const client = new MCPClient({
+// 1. Multi-server from stored sessions (userId-only)
+const client = new McpClient({
+  userId: string,
+  timeout?: number,
+  maxRetries?: number,
+  retryDelay?: number,
+  middlewares?: readonly McpMiddleware[],
+  onSessionConnected?: (sessionId: string, client: McpClient) => void,
+  onSessionEvicted?: (sessionId: string) => void,
+  onSessionFailed?: (sessionId: string, error: unknown) => void,
+  onListChanged?: (sessionId: string, event: McpListChangedEvent) => void,
+  onObservabilityEvent?: (event: McpObservabilityEvent) => void,
+  client?: McpSdkClientOptions,
+  logger?: SdkLogger,
+  scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>,
+  dpop?: DpopProviderOption,
+  urlPolicy?: UrlPolicy | false,
+});
+
+// 2. Multi-server from explicit config (same shape as Claude Desktop / Cursor)
+const multiServerClient = new McpClient({
+  userId: string,
+  mcpServers: {
+    github: { url: 'https://api.githubcopilot.com/mcp', headers: { Authorization: `Bearer ${token}` } },
+    docs: { url: 'https://docs.mcp.cloudflare.com/mcp' },
+  },
+  middlewares?: readonly McpMiddleware[],
+});
+
+// 3. Single-server mode (provide sessionId, serverUrl, or session)
+const singleServerClient = new McpClient({
   userId: string,
   sessionId: string,
   serverId?: string,
@@ -136,8 +166,21 @@ const client = new MCPClient({
   urlPolicy?: UrlPolicy | false,
   maxAuthorizationRounds?: number,
   resetAuthorizationRounds?: boolean,
+  middlewares?: readonly McpMiddleware[],
 });
 ```
+
+#### `connections` vs. `session` vs. `sessions`
+
+```typescript
+client.connections['github']           // live McpClient (the connection)
+client.connections['github'].session   // SessionInfo (its session metadata)
+sessions.get(userId, sessionId)        // persisted DB row
+```
+
+`connections` is keyed strictly by `serverId` (auto-generated `serverId`s use `nanoid(8)`).
+
+In multi-server mode (`userId`-only or `mcpServers`), `McpClient` delegates orchestration internally to a single `McpManager` instance.
 
 #### OAuth client registration and CIMD
 
@@ -178,8 +221,9 @@ Content-Type: application/json
 
 The authorization server advertises CIMD support in its OAuth metadata. If it does not set `client_id_metadata_document_supported: true`, the client uses DCR when a registration endpoint is available.
 
-#### Common methods
+#### Common properties & methods
 
+- `connections: Record<string, BaseClient>` (keyed strictly by `serverId`)
 - `connect(): Promise<void>`
 - `disconnect(options?: { terminateSession?: boolean }): Promise<void>`
 - `listTools(): Promise<ListToolsResult>`
@@ -203,7 +247,7 @@ The authorization server advertises CIMD support in its OAuth metadata. If it do
 
 ### `McpManager`
 
-Manages multiple MCP connections for a single user.
+Manages multiple MCP connections for a single user. Most apps can use `new McpClient({ userId, ... })` directly instead of instantiating `McpManager`.
 
 ```typescript
 import { McpManager } from '@mcp-ts/client';
@@ -212,6 +256,7 @@ const mcp = new McpManager(userId, {
   timeout: 15000,
   maxRetries: 2,
   retryDelay: 1000,
+  middlewares?: readonly McpMiddleware[],
   client?: McpSdkClientOptions,
   logger?: SdkLogger,
   scopeForRefresh?: (tokens) => string | undefined | Promise<string | undefined>,
@@ -220,11 +265,11 @@ const mcp = new McpManager(userId, {
 });
 ```
 
-#### Common methods
+#### Common properties & methods
 
+- `connections: Record<string, BaseClient>` (keyed strictly by `serverId`)
 - `connect(): Promise<void>`
-- `getClients(): McpClient[]`
-- `disconnect(): void`
+- `disconnect(options?: { terminateSession?: boolean }): Promise<void>`
 
 ---
 
