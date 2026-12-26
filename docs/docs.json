@@ -79,7 +79,8 @@
               "examples/build-mcp-agent",
               "examples/connect-floo",
               "examples/connect-health-vietnam",
-              "examples/connect-magic-hour"
+              "examples/connect-magic-hour",
+              "examples/connect-martllm"
             ]
           },
           {

@@ -60,6 +60,14 @@ export const PRESETS: PresetServer[] = [
     auth: { type: "bearer", token: "your-magic-hour-api-key" },
     metadata: { category: "media", provider: "magic-hour" },
   },
+  {
+    name: "MartLLM prices",
+    url: "https://api.martllm.com/mcp/public",
+    description:
+      "Look up image, video, music and speech models and price a request (read-only, no key)",
+    auth: { type: "none" },
+    metadata: { category: "media", provider: "martllm" },
+  },
 ];
 
 interface PresetsBarProps {
