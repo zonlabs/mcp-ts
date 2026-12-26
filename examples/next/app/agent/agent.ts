@@ -2,6 +2,7 @@ import { ToolLoopAgent, InferAgentUIMessage, stepCountIs } from "ai";
 import { McpManager } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client/shared";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
+import { createAppToolPolicyMiddleware } from "../../../../app/lib/tool-policy";
 import { getModelConfig, hasInputRequiredToolResult } from "./model";
 
 const { ToolRouter } = await import("@mcp-ts/client/shared");
@@ -28,6 +29,7 @@ function getMcpManager(userId: string): McpManager {
   let connection = mcpManagerCache.get(userId);
   if (!connection) {
     connection = new McpManager(userId, {
+      middlewares: [createAppToolPolicyMiddleware()],
       client: {
         capabilities: {
           elicitation: { form: {}, url: {} },

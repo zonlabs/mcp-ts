@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { policyManager } from "../../src/core/policy";
+import { createAppToolPolicyMiddleware } from "../../../app/lib/tool-policy";
 
 describe("McpPolicyManager", () => {
   beforeEach(() => {
@@ -75,5 +76,87 @@ describe("McpPolicyManager", () => {
     policyManager.enableTag("admin");
     expect(policyManager.isToolVisible("tool_1", ["mcp:tools:admin"])).toBe(true);
     expect(policyManager.isToolVisible("tool_2", ["mcp:tools:admin"])).toBe(true);
+  });
+});
+
+describe("createAppToolPolicyMiddleware", () => {
+  const middleware = createAppToolPolicyMiddleware();
+  const sampleTools = [{ name: "list_issues" }, { name: "delete_repo" }, { name: "get_me" }];
+
+  it("allows all tools when no policy metadata is present", async () => {
+    const listed = await middleware.onListTools!(
+      { serverId: "github", session: {} } as never,
+      async () => ({ tools: sampleTools }),
+    );
+    expect(listed.tools).toEqual(sampleTools);
+
+    const called = await middleware.onCallTool!(
+      { serverId: "github", toolName: "delete_repo", session: {} } as never,
+      async () => ({ content: [{ type: "text", text: "ok" }] }),
+    );
+    expect(called).toEqual({ content: [{ type: "text", text: "ok" }] });
+  });
+
+  it("blocks denied tools by plain name or namespaced id", async () => {
+    const session = {
+      serverId: "github",
+      metadata: {
+        toolPolicy: JSON.stringify({
+          mode: "denylist",
+          toolIds: ["delete_repo", "github::get_me"],
+        }),
+      },
+    };
+
+    const listed = await middleware.onListTools!(
+      { serverId: "github", session } as never,
+      async () => ({ tools: sampleTools }),
+    );
+    expect(listed.tools).toEqual([{ name: "list_issues" }]);
+
+    await expect(
+      middleware.onCallTool!(
+        { serverId: "github", toolName: "delete_repo", session } as never,
+        async () => ({ content: [] }),
+      ),
+    ).rejects.toThrow(/blocked by your MCP tool access policy \(denylist\)/);
+
+    await expect(
+      middleware.onCallTool!(
+        { serverId: "github", toolName: "get_me", session } as never,
+        async () => ({ content: [] }),
+      ),
+    ).rejects.toThrow(/blocked by your MCP tool access policy \(denylist\)/);
+  });
+
+  it("restricts to allowed tools in allowlist mode", async () => {
+    const session = {
+      serverId: "github",
+      metadata: {
+        toolPolicy: JSON.stringify({
+          mode: "allowlist",
+          toolIds: ["github::list_issues"],
+        }),
+      },
+    };
+
+    const listed = await middleware.onListTools!(
+      { serverId: "github", session } as never,
+      async () => ({ tools: sampleTools }),
+    );
+    expect(listed.tools).toEqual([{ name: "list_issues" }]);
+
+    await expect(
+      middleware.onCallTool!(
+        { serverId: "github", toolName: "delete_repo", session } as never,
+        async () => ({ content: [] }),
+      ),
+    ).rejects.toThrow(/blocked by your MCP tool access policy \(allowlist\)/);
+
+    const allowed = await middleware.onCallTool!(
+      { serverId: "github", toolName: "list_issues", session } as never,
+      async () => ({ content: [{ type: "text", text: "ok" }] }),
+    );
+    expect(allowed).toEqual({ content: [{ type: "text", text: "ok" }] });
   });
 });

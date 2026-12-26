@@ -4,11 +4,11 @@ import React, { createContext, useContext, useMemo, useRef, useState, useCallbac
 import { useMcp, type McpConnection, type InputRequiredCallOptions } from '@mcp-ts/client/react';
 import type { ToolAccessResult, ToolPolicy } from '@/types/mcp';
 import {
-  createToolId,
+  buildToolAccessResult,
   filterToolsByPolicy,
-  isToolAllowed,
   normalizeToolPolicyForUpdate,
   parseToolPolicyMetadata,
+  resolveCanonicalToolId,
   withToolPolicyMetadata,
 } from '@/lib/tool-policy';
 import { useAuth } from '@/components/providers/AuthProvider';
@@ -187,24 +187,8 @@ function McpProviderInner({
   const getToolAccess = useCallback(async (sessionId: string): Promise<ToolAccessResult> => {
     const conn = connectionMap[sessionId];
     const rawTools = (conn as any)?.allTools || conn?.tools || [];
-    const policy = parseToolPolicyMetadata(conn?.metadata) || { mode: 'all' as const, toolIds: [] };
-    const serverId = conn?.serverId || '';
-
-    const tools = rawTools.map((t: any) => {
-      const canonicalId = serverId && !t.name.includes('::') ? createToolId(serverId, t.name) : (t.id || t.name);
-      return {
-        ...t,
-        toolId: canonicalId,
-        allowed: isToolAllowed(policy, t.name, serverId),
-      };
-    });
-
-    return {
-      toolPolicy: policy,
-      tools,
-      toolCount: tools.length,
-      allowedToolCount: tools.filter((t: any) => t.allowed).length,
-    };
+    const policy = parseToolPolicyMetadata(conn?.metadata);
+    return buildToolAccessResult(rawTools, policy, conn?.serverId);
   }, [connectionMap]);
 
   const updateToolPolicy = useCallback(async (
@@ -212,14 +196,9 @@ function McpProviderInner({
     policy: { mode: ToolPolicy['mode']; toolIds?: string[] }
   ) => {
     const conn = connectionMap[sessionId];
-    const serverId = conn?.serverId || '';
-
-    const canonicalToolIds = policy.toolIds?.map((id) => {
-      if (serverId && !id.includes('::')) {
-        return createToolId(serverId, id);
-      }
-      return id;
-    });
+    const canonicalToolIds = policy.toolIds?.map((id) =>
+      resolveCanonicalToolId(conn?.serverId, id)
+    );
 
     const optimisticPolicy = normalizeToolPolicyForUpdate({
       mode: policy.mode,
@@ -273,7 +252,7 @@ function McpProviderInner({
       const rawTools = (conn as any)?.allTools || conn?.tools || [];
       return {
         ...result,
-        tools: filterToolsByPolicy(rawTools, result.toolPolicy, serverId),
+        tools: filterToolsByPolicy(rawTools, result.toolPolicy, conn?.serverId),
       };
     } catch (error) {
       // Roll back optimistic override on failure

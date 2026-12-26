@@ -32,7 +32,7 @@ import { findConnectionForServer } from "@/lib/mcp/connection-utils";
 import type { McpConnection } from "@mcp-ts/client/react";
 import { useMcpContext } from "@/components/providers/McpProvider";
 import type { McpServer, ToolAccessInfo, ToolAccessResult, ToolPolicyMode } from "@/types/mcp";
-import { parseToolPolicyMetadata } from "@/lib/tool-policy";
+import { buildToolAccessResult, parseToolPolicyMetadata } from "@/lib/tool-policy";
 
 type ToolAccessDialogProps = {
   server: McpServer;
@@ -59,28 +59,9 @@ export function ToolAccessDialog({
   const activeConn = connection || findConnectionForServer(connections, server);
   const activePolicy = useMemo(() => parseToolPolicyMetadata(activeConn?.metadata), [activeConn?.metadata]);
 
-  const initialAccess = useMemo<ToolAccessResult | null>(() => {
+  const initialAccess = useMemo<ToolAccessResult>(() => {
     const targetTools = server.tools ?? activeConn?.tools ?? [];
-    const targetPolicy = activePolicy ?? { mode: "all", toolIds: [] };
-    const serverId = activeConn?.serverId || "";
-
-    return {
-      toolPolicy: targetPolicy,
-      tools: targetTools.map((t) => {
-        const canonicalId = (serverId && !t.name.includes("::")) ? `${serverId}::${t.name}` : ((t as any).toolId || t.name);
-        return {
-          ...t,
-          toolId: canonicalId,
-          allowed: targetPolicy.mode === "all"
-            ? true
-            : targetPolicy.mode === "allowlist"
-              ? targetPolicy.toolIds.includes(canonicalId) || targetPolicy.toolIds.includes(t.name)
-              : !targetPolicy.toolIds.includes(canonicalId) && !targetPolicy.toolIds.includes(t.name),
-        };
-      }),
-      toolCount: targetTools.length,
-      allowedToolCount: targetTools.length,
-    };
+    return buildToolAccessResult(targetTools, activePolicy, activeConn?.serverId);
   }, [activeConn, activePolicy, server]);
 
   const [access, setAccess] = useState<ToolAccessResult | null>(() => initialAccess);

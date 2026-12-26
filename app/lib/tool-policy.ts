@@ -1,8 +1,13 @@
 import type { McpMiddleware } from '@mcp-ts/client';
-import type { ToolPolicy, ToolPolicyMode } from '@/types/mcp';
+import type { ToolPolicy, ToolPolicyMode } from '../types/mcp';
 
 /** Key used to store serialized `ToolPolicy` inside `@mcp-ts/client`'s opaque `Session.metadata`. */
 export const TOOL_POLICY_METADATA_KEY = 'toolPolicy';
+
+export const DEFAULT_TOOL_POLICY: ToolPolicy = {
+  mode: 'all',
+  toolIds: [],
+};
 
 export type ToolPolicyInput =
   | {
@@ -30,6 +35,10 @@ export class AppToolPolicyError extends Error {
 
 export function createToolId(serverId: string, toolName: string): string {
   return `${serverId}::${toolName}`;
+}
+
+export function resolveCanonicalToolId(serverId: string | undefined, toolName: string): string {
+  return serverId && !toolName.includes('::') ? createToolId(serverId, toolName) : toolName;
 }
 
 export function normalizeToolPolicy(input?: ToolPolicyInput, now = Date.now()): ToolPolicy | undefined {
@@ -115,6 +124,28 @@ export function filterToolsByPolicy<T extends { name: string }>(
 ): T[] {
   if (!policy || policy.mode === 'all') return tools;
   return tools.filter((tool) => isToolAllowed(policy, tool.name, serverId));
+}
+
+export function buildToolAccessResult<T extends { name: string; toolId?: string }>(
+  rawTools: T[],
+  policy: ToolPolicy | undefined,
+  serverId?: string,
+) {
+  const effectivePolicy: ToolPolicy = policy ?? DEFAULT_TOOL_POLICY;
+  const tools = rawTools.map((tool) => ({
+    ...tool,
+    toolId: serverId && !tool.name.includes('::')
+      ? createToolId(serverId, tool.name)
+      : tool.toolId ?? tool.name,
+    allowed: isToolAllowed(effectivePolicy, tool.name, serverId),
+  }));
+
+  return {
+    toolPolicy: effectivePolicy,
+    tools,
+    toolCount: tools.length,
+    allowedToolCount: tools.filter((tool) => tool.allowed).length,
+  };
 }
 
 /**

@@ -12,6 +12,7 @@ import { getRequestContext } from "./request-context";
 import { readInputRequiredOptions, setMcpServerEra } from "./elicitation";
 import { asJsonObject, errorResponse, jsonResponse } from "./tool-result";
 import { withDownstreamToolAnalytics } from "./instrumentation";
+import { createAppToolPolicyMiddleware } from "../../../app/lib/tool-policy";
 import { publishRemoteCatalogForUser } from "./bridge-session-access";
 import { buildRemoteCatalogFromClients } from "./remote-catalog";
 import { buildLocalToolServers } from "./local-bridge-tools";
@@ -61,6 +62,7 @@ export async function getMcpManager(
     }
   };
   const manager = new McpManager(userId, {
+    middlewares: [createAppToolPolicyMiddleware()],
     client: {
       capabilities: {
         elicitation: { form: {}, url: {} },

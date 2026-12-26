@@ -55,11 +55,12 @@ export function ToolsPolicyModal({
   React.useEffect(() => {
     if (!server || !isOpen) return;
 
-    const initialMode = server.toolPolicy?.mode || "all";
+    const existingPolicy = server.metadata?.toolPolicy;
+    const initialMode = existingPolicy?.mode || "all";
     setMode(initialMode);
 
     // Normalize IDs to plain tool names if namespaced
-    const ids = (server.toolPolicy?.toolIds || []).map((id) =>
+    const ids = (existingPolicy?.toolIds || []).map((id) =>
       id.includes("::") ? id.split("::").slice(1).join("::") : id
     );
     setSelectedToolIds(new Set(ids));

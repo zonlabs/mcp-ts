@@ -37,7 +37,7 @@ import { UserSession } from "@/components/providers/AuthProvider";
 import { ServerIcon } from "@/components/common/ServerIcon";
 import { findConnectionForServer } from "@/lib/mcp/connection-utils";
 import { useMcpContext } from "@/components/providers/McpProvider";
-import { parseToolPolicyMetadata } from "@/lib/tool-policy";
+import { isToolAllowed as isPolicyToolAllowed, parseToolPolicyMetadata } from "@/lib/tool-policy";
 import { useUserServers } from "@/hooks/useUserServers";
 import { Button } from "@/components/ui/button";
 import { SimpleTooltip } from "@/components/ui/tooltip";
@@ -161,19 +161,8 @@ export function AppDetailView({
   }, [allTools]);
 
   const storedPolicy = useMemo(() => parseToolPolicyMetadata(stored?.metadata), [stored?.metadata]);
-  const isToolAllowed = (tool: ToolInfo) => {
-    const policy = storedPolicy;
-    if (!policy || policy.mode === "all") return true;
-    const serverId = stored?.serverId || "";
-    const toolId = (serverId && !tool.name.includes("::")) ? `${serverId}::${tool.name}` : ((tool as any).toolId || tool.name);
-    if (policy.mode === "allowlist") {
-      return policy.toolIds.includes(toolId) || policy.toolIds.includes(tool.name);
-    }
-    if (policy.mode === "denylist") {
-      return !policy.toolIds.includes(toolId) && !policy.toolIds.includes(tool.name);
-    }
-    return true;
-  };
+  const isToolAllowed = (tool: ToolInfo) =>
+    isPolicyToolAllowed(storedPolicy, tool.name, stored?.serverId);
 
   const handleToggleConnect = async () => {
     setIsActionPending(true);
