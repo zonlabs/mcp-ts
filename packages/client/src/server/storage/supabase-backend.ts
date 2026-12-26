@@ -129,8 +129,8 @@ export class SupabaseStorageBackend implements SessionStore {
         if ('headers' in data) updateData.headers = encryptObject(data.headers);
         if ('authUrl' in data) updateData.auth_url = data.authUrl ?? null;
         if ('enabled' in data) updateData.enabled = data.enabled;
-        const shouldMergeMetadata = 'metadata' in data && data.metadata !== null && data.metadata !== undefined;
-        if ('metadata' in data && !shouldMergeMetadata) {
+        const shouldMergeMetadata = data.metadata !== null && data.metadata !== undefined;
+        if (data.metadata === null) {
             updateData.metadata = null;
         }
 

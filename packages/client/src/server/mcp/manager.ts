@@ -450,6 +450,7 @@ export class McpManager implements BaseClientProvider {
                     dpop: this.options.dpop,
                     urlPolicy: this.options.urlPolicy,
                     middlewares: this.options.middlewares,
+                    metadata: session.metadata,
                     clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
                     session,
                     cachedCredentials: { tokens: session.tokens ?? undefined },
@@ -479,7 +480,7 @@ export class McpManager implements BaseClientProvider {
                     await Promise.race([client.connect(), timeoutPromise]);
                 } catch (err) {
                     if (timedOut) {
-                        void client.disconnect({ terminateSession: false }).catch(() => {});
+                        void client.disconnect({ terminateSession: false }).catch(() => { });
                     }
                     throw err;
                 } finally {

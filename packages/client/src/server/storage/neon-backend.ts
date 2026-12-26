@@ -208,8 +208,8 @@ export class NeonStorageBackend implements SessionStore {
                 addSet('enabled', updatedSession.enabled);
             }
 
-            if ('metadata' in data) {
-                if (data.metadata === null || data.metadata === undefined) {
+            if ('metadata' in data && data.metadata !== undefined) {
+                if (data.metadata === null) {
                     addSet('metadata', null);
                 } else {
                     // Atomic JSONB merge preserves concurrent updates to other metadata keys
