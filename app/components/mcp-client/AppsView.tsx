@@ -260,6 +260,7 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
             {displayedApps.map((app) => {
               const stored = findConnectionForServer(connections, app);
               const rawStatus = (stored?.state || "DISCONNECTED").toUpperCase();
+              const isDisabled = stored?.enabled === false;
               const isConnected = rawStatus === "READY" || rawStatus === "CONNECTED";
               const connStatus = isConnected ? "READY" : rawStatus;
               const isInProgress = Boolean(
@@ -279,7 +280,10 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
                 <div
                   key={app.id}
                   onClick={() => onSelectApp(app)}
-                  className="group bg-card hover:bg-card/90 border border-border hover:border-body-strong/40 rounded-md p-3.5 flex flex-col justify-between gap-3.5 cursor-pointer transition-colors duration-150 relative"
+                  className={cn(
+                    "group bg-card hover:bg-card/90 border border-border hover:border-body-strong/40 rounded-md p-3.5 flex flex-col justify-between gap-3.5 cursor-pointer transition-colors duration-150 relative",
+                    isDisabled && "opacity-65 border-dashed"
+                  )}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -303,7 +307,12 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
 
                     {/* Top Right Action Button */}
                     <div className="shrink-0 flex items-center gap-1.5">
-                      {isConnected ? (
+                      {isDisabled ? (
+                        <div className="flex items-center gap-1 text-[11px] font-mono text-muted-foreground border border-border px-2 py-0.5 rounded-sm">
+                          <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/60" />
+                          <span>Disabled</span>
+                        </div>
+                      ) : isConnected ? (
                         <div className="flex items-center gap-1 text-[11px] font-mono text-emerald-500 border border-emerald-500/40 px-2 py-0.5 rounded-sm">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                           <span>Active</span>
