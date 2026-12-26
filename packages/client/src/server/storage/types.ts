@@ -21,9 +21,8 @@ export interface OAuthState {
     clientId?: string;
 }
 
-export type SessionStatus = 'pending' | 'active';
+export type SessionStatus = 'active' | 'auth_required' | 'error';
 
-export type ToolPolicyMode = 'all' | 'allowlist' | 'denylist';
 export type StoredMcpTransportType = 'sse' | 'streamable-http';
 
 export interface StoredMcpTransportOptions {
@@ -59,11 +58,6 @@ export interface StoredMcpServerOptions {
     /** Per-scope authorization / step-up round counter to prevent infinite OAuth loops. */
     authorizationRounds?: AuthorizationRounds;
 }
-export interface ToolPolicy {
-    mode: ToolPolicyMode;
-    toolIds: string[];
-    updatedAt?: number;
-}
 
 export interface Session {
     sessionId: string;
@@ -83,12 +77,12 @@ export interface Session {
     headers?: Record<string, string>;
     authUrl?: string | null;
     /**
-     * Session status marker used for lifecycle cleanup:
-     * - pending: short-lived intermediate/auth-pending session state
-     * - active: restorable session after successful connection/auth completion
+     * Session status marker used for lifecycle cleanup and UI derivation:
+     * - active: authorized and restorable
+     * - auth_required: awaiting OAuth or re-authentication (expires after STATE_EXPIRATION_MS)
+     * - error: last connection/auth attempt failed (expires after STATE_EXPIRATION_MS)
      */
     status?: SessionStatus;
-    toolPolicy?: ToolPolicy;
     /** When false, the session is excluded from agent tool discovery and RPC access. Defaults to true. */
     enabled?: boolean;
     clientInformation?: StoredOAuthClientInformation | OAuthClientInformationMixed | null;

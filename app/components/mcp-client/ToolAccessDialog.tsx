@@ -32,6 +32,7 @@ import { findConnectionForServer } from "@/lib/mcp/connection-utils";
 import type { McpConnection } from "@mcp-ts/client/react";
 import { useMcpContext } from "@/components/providers/McpProvider";
 import type { McpServer, ToolAccessInfo, ToolAccessResult, ToolPolicyMode } from "@/types/mcp";
+import { parseToolPolicyMetadata } from "@/lib/tool-policy";
 
 type ToolAccessDialogProps = {
   server: McpServer;
@@ -56,10 +57,11 @@ export function ToolAccessDialog({
 }: ToolAccessDialogProps) {
   const { connections, getToolAccess, updateToolPolicy } = useMcpContext();
   const activeConn = connection || findConnectionForServer(connections, server);
+  const activePolicy = useMemo(() => parseToolPolicyMetadata(activeConn?.metadata), [activeConn?.metadata]);
 
   const initialAccess = useMemo<ToolAccessResult | null>(() => {
     const targetTools = server.tools ?? activeConn?.tools ?? [];
-    const targetPolicy = activeConn?.toolPolicy ?? { mode: "all", toolIds: [] };
+    const targetPolicy = activePolicy ?? { mode: "all", toolIds: [] };
     const serverId = activeConn?.serverId || "";
 
     return {
@@ -79,11 +81,11 @@ export function ToolAccessDialog({
       toolCount: targetTools.length,
       allowedToolCount: targetTools.length,
     };
-  }, [activeConn, server]);
+  }, [activeConn, activePolicy, server]);
 
   const [access, setAccess] = useState<ToolAccessResult | null>(() => initialAccess);
-  const [mode, setMode] = useState<ToolPolicyMode>(() => activeConn?.toolPolicy?.mode ?? "all");
-  const [selectedToolIds, setSelectedToolIds] = useState<Set<string>>(() => new Set(activeConn?.toolPolicy?.toolIds ?? []));
+  const [mode, setMode] = useState<ToolPolicyMode>(() => activePolicy?.mode ?? "all");
+  const [selectedToolIds, setSelectedToolIds] = useState<Set<string>>(() => new Set(activePolicy?.toolIds ?? []));
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);

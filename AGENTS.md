@@ -3,7 +3,7 @@
 ## What is this?
 
 mcp-ts is a TypeScript monorepo for building MCP (Model Context Protocol) applications. It provides:
-- `@mcp-ts/client` — core Client SDK with multi-backend session storage, OAuth 2.1, SSE handlers, React/Vue hooks, and agent framework adapters
+- `@mcp-ts/client` — core Client SDK with multi-backend session storage, OAuth 2.1, SSE handlers, React hooks, and agent framework adapters
 - `@mcp-ts/tool-router` — on-demand tool discovery to reduce LLM context bloat
 - `@mcp-ts/codemode` — sandboxed programmatic tool execution
 
@@ -25,11 +25,10 @@ mcp-ts/
       src/
         server/
           storage/      # pluggable backends: neon, supabase, sqlite, redis, memory, file
-          mcp/          # oauth-client, storage-oauth-provider, tool-policy-gateway
+          mcp/          # client, manager, storage-oauth-provider, middleware
           handlers/     # sse-handler, nextjs-handler
         client/
           react/        # useMcp hook, McpAppRenderer, OAuth popup
-          vue/          # Vue composable
           core/         # sse-client, app-host
         adapters/       # AI SDK, LangChain, Mastra, AG-UI
         shared/         # types, events, utils, constants

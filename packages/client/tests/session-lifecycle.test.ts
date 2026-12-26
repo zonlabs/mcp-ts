@@ -45,7 +45,7 @@ test.describe('Session Lifecycle Management', () => {
         let savedWithStatus = 'pending';
         
         const originalSaveSession = (client as any).saveSession.bind(client);
-        (client as any).saveSession = async (status: 'pending' | 'active') => {
+        (client as any).saveSession = async (status: 'active' | 'auth_required' | 'error') => {
             savedWithStatus = status;
             return originalSaveSession(status);
         };
@@ -76,7 +76,7 @@ test.describe('Session Lifecycle Management', () => {
             callbackUrl,
             serverOptions: { transport: { type: 'streamable-http' } },
             createdAt: Date.now(),
-            status: 'pending',
+            status: 'auth_required',
         });
 
         // Mock to throw generic error
@@ -158,7 +158,7 @@ test.describe('Session Lifecycle Management', () => {
         await expect(mockStorage.get(userId, sessionId)).resolves.toBeNull();
     });
 
-    test('Scenario 4: Short-lived Pending State (status: pending)', async () => {
+    test('Scenario 4: Short-lived Auth-Required State (status: auth_required)', async () => {
         const client = new McpClient({
             userId,
             sessionId,
@@ -180,12 +180,12 @@ test.describe('Session Lifecycle Management', () => {
 
         let savedWithStatus = 'active';
         
-        (client as any).saveSession = async (status: 'pending' | 'active') => {
+        (client as any).saveSession = async (status: 'active' | 'auth_required' | 'error') => {
             savedWithStatus = status;
         };
 
         await expect(client.connect()).rejects.toThrow('OAuth authorization required');
         
-        expect(savedWithStatus).toBe('pending');
+        expect(savedWithStatus).toBe('auth_required');
     });
 });

@@ -1,4 +1,5 @@
 import { createNextMcpHandler } from '@mcp-ts/client';
+import { createAppToolPolicyMiddleware } from '@/lib/tool-policy';
 
 /**
  * MCP SSE endpoint
@@ -8,6 +9,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export const { GET, POST } = createNextMcpHandler({
+    middlewares: [createAppToolPolicyMiddleware()],
 
     clientDefaults: {
         clientName: "LinkOS",

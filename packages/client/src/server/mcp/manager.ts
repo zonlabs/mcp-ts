@@ -4,7 +4,7 @@ import type { DpopProviderOption } from './storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from './url-policy.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
 import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
-import { createToolPolicyGateway } from './tool-policy-gateway.js';
+import type { McpMiddleware } from './middleware.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -97,6 +97,12 @@ export interface McpManagerOptions {
      * Pass a custom `UrlPolicy` or `false` to disable.
      */
     urlPolicy?: UrlPolicy | false;
+
+    /**
+     * Composable hook-based middlewares applied to operations routed through
+     * managed `McpClient` instances.
+     */
+    middlewares?: readonly McpMiddleware[];
 }
 
 /** @internal */
@@ -127,7 +133,7 @@ export class McpManager implements BaseClientProvider {
     private toolSessionMap = new Map<string, string>();
     private userId: string;
     private options: Required<Pick<McpManagerOptions, 'timeout' | 'maxRetries' | 'retryDelay'>> &
-        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'logger' | 'scopeForRefresh' | 'dpop' | 'urlPolicy'>;
+        Pick<McpManagerOptions, 'sessionProvider' | 'onObservabilityEvent' | 'onSessionConnected' | 'onSessionEvicted' | 'onSessionFailed' | 'onListChanged' | 'client' | 'logger' | 'scopeForRefresh' | 'dpop' | 'urlPolicy' | 'middlewares'>;
 
     /**
      * @param userId - Unique identifier for the user (e.g. user ID or email).
@@ -199,9 +205,7 @@ export class McpManager implements BaseClientProvider {
      * or to route a tool call to the right client by `serverId`.
      */
     getClients(): BaseClient[] {
-        return this.clients.map((client) =>
-            createToolPolicyGateway(this.userId, client.session.sessionId, client)
-        );
+        return [...this.clients];
     }
 
     /**
@@ -216,12 +220,12 @@ export class McpManager implements BaseClientProvider {
     /**
      * Lists all aggregated tools available across all connected servers for this user.
      */
-    async listTools(options?: { filtered?: boolean }): Promise<{ tools: Tool[] }> {
+    async listTools(): Promise<{ tools: Tool[] }> {
         const clients = this.getClients();
         const results = await Promise.all(
             clients.map(async (client) => {
                 try {
-                    const res = await client.listTools(options);
+                    const res = await client.listTools();
                     const sessionId = client.session?.sessionId;
                     if (sessionId) {
                         for (const tool of res.tools) {
@@ -441,9 +445,9 @@ export class McpManager implements BaseClientProvider {
                     scopeForRefresh: this.options.scopeForRefresh,
                     dpop: this.options.dpop,
                     urlPolicy: this.options.urlPolicy,
+                    middlewares: this.options.middlewares,
                     clientInformation: session.clientInformation ?? (session.clientId ? { client_id: session.clientId } : undefined),
-                    hasSession: true,
-                    sessionStatus: session.status,
+                    session,
                     cachedCredentials: { tokens: session.tokens ?? undefined },
                     sessionStore: this._store,
                 });

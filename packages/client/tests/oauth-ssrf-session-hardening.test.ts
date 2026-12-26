@@ -196,7 +196,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
     });
 
     const provider = new StorageOAuthClientProvider({
@@ -314,7 +314,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         authorizationRounds: {
           latest: 'tools',
@@ -555,16 +555,16 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       },
     });
 
+    const storedSession = await store.get('user_1', 'sess_resume');
     const client = new McpClient({
       userId: 'user_1',
       sessionId: 'sess_resume',
       serverId: 'srv_resume',
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
-      hasSession: true,
-      sessionStatus: 'active',
+      session: storedSession ?? undefined,
       sessionStore: store,
-      serverOptions: (await store.get('user_1', 'sess_resume'))?.serverOptions ?? undefined,
+      serverOptions: storedSession?.serverOptions ?? undefined,
     });
 
     // Verify restored modern transport receives persisted sessionId, protocolVersion, onInsufficientScope, maxStepUpRetries
@@ -763,7 +763,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         authorizationRounds: {
           latest: 'write',
@@ -805,7 +805,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       serverUrl: 'https://mcp.example.com/mcp',
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
       serverOptions: {
         authorizationRounds: {
           latest: 'read',
@@ -897,7 +897,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
   // 6. Stateless MCP 2026-07-28 input_required / elicitation round-trips
   // -------------------------------------------------------------------------
 
-  test('stateless 2026-07-28 input_required works end-to-end across McpClient, ToolPolicyGateway, SSEConnectionManager, McpServersResource, and SSEClient', async () => {
+  test('stateless 2026-07-28 input_required works end-to-end across McpClient, ToolCallMiddleware, SSEConnectionManager, McpServersResource, and SSEClient', async () => {
     // Re-exports & browser-safe type guard
     expect(typeof withInputRequired).toBe('function');
     expect(typeof getSupportedElicitationModes).toBe('function');

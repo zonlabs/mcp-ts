@@ -37,6 +37,7 @@ import { UserSession } from "@/components/providers/AuthProvider";
 import { ServerIcon } from "@/components/common/ServerIcon";
 import { findConnectionForServer } from "@/lib/mcp/connection-utils";
 import { useMcpContext } from "@/components/providers/McpProvider";
+import { parseToolPolicyMetadata } from "@/lib/tool-policy";
 import { useUserServers } from "@/hooks/useUserServers";
 import { Button } from "@/components/ui/button";
 import { SimpleTooltip } from "@/components/ui/tooltip";
@@ -159,8 +160,9 @@ export function AppDetailView({
     return groups;
   }, [allTools]);
 
+  const storedPolicy = useMemo(() => parseToolPolicyMetadata(stored?.metadata), [stored?.metadata]);
   const isToolAllowed = (tool: ToolInfo) => {
-    const policy = stored?.toolPolicy;
+    const policy = storedPolicy;
     if (!policy || policy.mode === "all") return true;
     const serverId = stored?.serverId || "";
     const toolId = (serverId && !tool.name.includes("::")) ? `${serverId}::${tool.name}` : ((tool as any).toolId || tool.name);
@@ -507,9 +509,9 @@ export function AppDetailView({
             <h2 className="text-xs font-mono uppercase tracking-wider text-muted-foreground font-semibold">
               App Capabilities & Tools ({allTools.length})
             </h2>
-            {stored?.toolPolicy && stored.toolPolicy.mode !== "all" && (
+            {storedPolicy && storedPolicy.mode !== "all" && (
               <span className="text-[11px] font-mono text-muted-foreground">
-                Policy: <span className="text-foreground capitalize">{stored.toolPolicy.mode}</span>
+                Policy: <span className="text-foreground capitalize">{storedPolicy.mode}</span>
               </span>
             )}
           </div>

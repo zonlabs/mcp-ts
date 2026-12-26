@@ -3,7 +3,6 @@ import type { SessionStore, Session, SessionCredentials, GetOptions, SessionResu
 import { generateSessionId } from '../../shared/utils.js';
 import { encryptObject, decryptObject } from './crypto.js';
 import { resolveSessionExpiresAt } from './session-lifecycle.js';
-import { normalizeToolPolicy } from './tool-policy.js';
 import { DORMANT_SESSION_EXPIRATION_MS } from '../../shared/constants.js';
 
 export class SupabaseStorageBackend implements SessionStore {
@@ -49,8 +48,7 @@ export class SupabaseStorageBackend implements SessionStore {
             userId: row.user_id,
             headers: decryptObject(row.headers),
             authUrl: row.auth_url,
-            status: row.status ?? 'pending',
-            toolPolicy: normalizeToolPolicy(row.tool_policy),
+            status: row.status ?? 'auth_required',
             clientInformation: decryptObject(row.client_information),
             tokens: decryptObject(row.tokens),
             discoveryState: decryptObject(row.discovery_state),
@@ -77,7 +75,7 @@ export class SupabaseStorageBackend implements SessionStore {
         const { sessionId, userId } = session;
         if (!sessionId || !userId) throw new Error('userId and sessionId required');
 
-        const status = session.status ?? 'pending';
+        const status = session.status ?? 'auth_required';
         const createdAt = new Date(session.createdAt || Date.now()).toISOString();
         const updatedAt = new Date(session.updatedAt ?? session.createdAt ?? Date.now()).toISOString();
         const expiresAt = resolveSessionExpiresAt(status, new Date(createdAt).getTime());
@@ -98,11 +96,6 @@ export class SupabaseStorageBackend implements SessionStore {
             expires_at: expiresAt === null ? null : new Date(expiresAt).toISOString(),
             metadata: session.metadata ?? null,
         };
-
-        const toolPolicy = normalizeToolPolicy(session.toolPolicy);
-        if (toolPolicy) {
-            insertData.tool_policy = toolPolicy;
-        }
 
         const { error } = await this.supabase
             .from('mcp_sessions')
@@ -128,16 +121,18 @@ export class SupabaseStorageBackend implements SessionStore {
         if ('serverOptions' in data) updateData.server_options = data.serverOptions ?? null;
         if ('callbackUrl' in data) updateData.callback_url = data.callbackUrl;
         if ('status' in data) {
-            const status = data.status ?? 'pending';
+            const status = data.status ?? 'auth_required';
             const expiresAt = resolveSessionExpiresAt(status);
             updateData.status = status;
             updateData.expires_at = expiresAt === null ? null : new Date(expiresAt).toISOString();
         }
         if ('headers' in data) updateData.headers = encryptObject(data.headers);
         if ('authUrl' in data) updateData.auth_url = data.authUrl ?? null;
-        if ('toolPolicy' in data) updateData.tool_policy = normalizeToolPolicy(data.toolPolicy);
         if ('enabled' in data) updateData.enabled = data.enabled;
-        if ('metadata' in data) updateData.metadata = data.metadata ?? null;
+        const shouldMergeMetadata = 'metadata' in data && data.metadata !== null && data.metadata !== undefined;
+        if ('metadata' in data && !shouldMergeMetadata) {
+            updateData.metadata = null;
+        }
 
         const shouldUpdateSession = Object.keys(updateData).some((key) => key !== 'updated_at');
 
@@ -154,7 +149,21 @@ export class SupabaseStorageBackend implements SessionStore {
                 throw new Error(`Failed to update session: ${result.error.message}`);
             }
             updatedRows = result.data;
-        } else {
+        }
+
+        if (shouldMergeMetadata) {
+            const rpcResult = await this.supabase.rpc('merge_mcp_session_metadata', {
+                p_user_id: userId,
+                p_session_id: sessionId,
+                p_patch: data.metadata,
+            });
+            if (rpcResult.error) {
+                throw new Error(`Failed to merge session metadata: ${rpcResult.error.message}`);
+            }
+            updatedRows = Array.isArray(rpcResult.data) ? rpcResult.data : updatedRows;
+        }
+
+        if (!shouldUpdateSession && !shouldMergeMetadata) {
             const result = await this.supabase
                 .from('mcp_sessions')
                 .select('id')
@@ -201,7 +210,7 @@ export class SupabaseStorageBackend implements SessionStore {
     async get(userId: string, sessionId: string, options?: GetOptions): Promise<SessionResult | null> {
         const selection = options?.includeCredentials
             ? '*'
-            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, metadata';
+            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
 
         const { data, error } = await this.supabase
             .from('mcp_sessions')
@@ -223,7 +232,7 @@ export class SupabaseStorageBackend implements SessionStore {
     async findOne(userId: string, filter: SessionFilter, options?: GetOptions): Promise<SessionResult | null> {
         const selection = options?.includeCredentials
             ? '*'
-            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, metadata';
+            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
 
         let query = this.supabase
             .from('mcp_sessions')

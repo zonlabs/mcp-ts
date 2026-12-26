@@ -47,7 +47,7 @@ export class McpPolicyManager {
   }
 
   isToolVisible(name: string, scopes: string[]): boolean {
-    // 1. Check dynamic runtime enablement/disablement (FastMCP style)
+    // 1. Check dynamic runtime enablement/disablement
     if (this.disabledKeys.has(`tool:${name}`)) {
       return false;
     }

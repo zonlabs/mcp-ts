@@ -68,7 +68,6 @@
             "pages": [
               "nextjs",
               "react",
-              "vue",
               "node-express"
             ]
           },

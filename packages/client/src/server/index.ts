@@ -27,19 +27,19 @@ export {
   type SessionStore,
 } from './storage/index.js';
 export {
-  createToolId,
-  normalizeToolPolicy,
-  normalizeToolPolicyForUpdate,
-  isToolAllowed,
-  assertToolAllowed,
-  filterToolsByPolicy,
-  validateToolPolicyAgainstTools,
-  type ToolPolicyInput,
-} from './storage/tool-policy.js';
-export {
-  createToolPolicyGateway,
-  ToolPolicyGateway,
-} from './mcp/tool-policy-gateway.js';
+  composeMiddleware,
+  getHookMiddlewares,
+  composeToolCallMiddleware,
+  type McpMiddleware,
+  type McpMiddlewareContextBase,
+  type ToolCallContext,
+  type ToolCallNext,
+  type ToolCallMiddleware,
+  type ToolCallResult,
+  type ListToolsContext,
+  type ListToolsNext,
+  type ListToolsMiddleware,
+} from './mcp/middleware.js';
 export {
   StorageOAuthClientProvider,
   type StorageOAuthClientProviderOptions,
@@ -103,6 +103,8 @@ export interface ClientOptions {
   dpop?: McpServersResourceOptions['dpop'];
   /** Outbound URL / SSRF policy enforced on server URLs, OAuth discovery, and redirect hops. */
   urlPolicy?: McpServersResourceOptions['urlPolicy'];
+  /** Composable hook-based middlewares applied to managed `McpClient` instances. */
+  middlewares?: McpServersResourceOptions['middlewares'];
 }
 
 /**
@@ -121,6 +123,7 @@ export class Client {
       scopeForRefresh: options.scopeForRefresh,
       dpop: options.dpop,
       urlPolicy: options.urlPolicy,
+      middlewares: options.middlewares,
     });
   }
 }
