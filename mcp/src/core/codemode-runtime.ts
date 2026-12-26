@@ -6,7 +6,7 @@ import {
 } from "./instrumentation";
 
 type ClientProvider = {
-  getClients(): unknown[];
+  readonly connections: Record<string, unknown>;
 };
 
 type CodeModeLimits = {

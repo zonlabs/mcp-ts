@@ -15,7 +15,6 @@
 
 ### 2. Client (`src/client/`)
 - **`react/`**: React hook, OAuth popup helpers, and MCP App renderer exports.
-- **`vue/`**: Vue 3 composables for framework integration.
 - **`core/sse-client.ts`**: Browser-side streamed RPC client and event transport.
 - **`core/app-host.ts`**: MCP Apps host for sandboxed UI rendering.
 
@@ -80,7 +79,7 @@ npm test            # Run Playwright tests
 ### Key Conventions
 - **Imports**: Use explicit `.js` extensions for ESM compatibility when modifying imports.
 - **Exports**: Define exports in both `package.json` and `tsup.config.ts`.
-- **Client imports**: React APIs live under `@mcp-ts/client/react`; Vue APIs live under `@mcp-ts/client/vue`.
+- **Client imports**: React APIs live under `@mcp-ts/client/react`.
 - **Testing**: Use `playwright` for e2e and integration tests in `tests/`.
 
 ## Common Tasks

@@ -18,7 +18,6 @@ type NeonRow = {
     status: SessionStatus;
     headers?: Record<string, string>;
     auth_url?: string | null;
-    tool_policy?: unknown;
     client_information?: unknown;
     tokens?: unknown;
     code_verifier?: unknown;
@@ -63,10 +62,6 @@ function createMockNeonSql() {
                 expires_at: params[12] as string | null,
             };
 
-            if (params.length >= 14 && params[13] !== undefined) {
-                row.tool_policy = params[13];
-            }
-
             sessions.push(row);
             return [];
         }
@@ -90,10 +85,6 @@ function createMockNeonSql() {
                 row.headers = params[6] as Record<string, string> | undefined;
                 row.auth_url = params[7] as string | null;
                 row.expires_at = params[8] as string | null;
-
-                if (params.length >= 11 && params[9] !== undefined) {
-                    row.tool_policy = params[9];
-                }
 
                 row.updated_at = new Date().toISOString();
                 return isReturningId ? [{ id: row.id }] : [];
@@ -169,8 +160,7 @@ function createMockNeonSql() {
                 if (normalized.includes('headers')) result.headers = row.headers;
                 if (normalized.includes('auth_url')) result.auth_url = row.auth_url;
                 if (normalized.includes('status')) result.status = row.status;
-                if (normalized.includes('tool_policy')) result.tool_policy = row.tool_policy;
-                                                                                if (normalized.includes('server_options')) result.server_options = row.server_options;
+                if (normalized.includes('server_options')) result.server_options = row.server_options;
                 return result;
             });
         }
@@ -308,12 +298,12 @@ test.describe('NeonStorageBackend', () => {
         await storage.create(session);
 
         const tokens = createMockTokens({ access_token: 'refreshed-token' });
-        await storage.update(session.userId, session.sessionId, { status: 'pending', serverOptions: { transport: { type: 'streamable-http' } } });
+        await storage.update(session.userId, session.sessionId, { status: 'auth_required', serverOptions: { transport: { type: 'streamable-http' } } });
         await storage.patchCredentials(session.userId, session.sessionId, { tokens });
 
         const retrieved = await storage.get(session.userId, session.sessionId);
         const credentials = await storage.getCredentials(session.userId, session.sessionId);
-        expect(retrieved?.status).toBe('pending');
+        expect(retrieved?.status).toBe('auth_required');
         expect((retrieved as any)?.tokens).toBeUndefined();
         expect(credentials?.tokens).toEqual(tokens);
         expect(retrieved?.serverOptions?.transport?.type).toBe('streamable-http');
@@ -332,7 +322,7 @@ test.describe('NeonStorageBackend', () => {
         await storage.create(createMockSession({
             sessionId: 'b',
             userId: 'user-a',
-            status: 'pending',
+            status: 'auth_required',
             createdAt: Date.now() - STATE_EXPIRATION_MS - 1000,
         }));
         await storage.create(createMockSession({ sessionId: 'c', userId: 'user-b' }));
@@ -383,7 +373,7 @@ test.describe('NeonStorageBackend', () => {
 
         test('sets short expires_at for pending sessions', async () => {
             const before = Date.now();
-            await storage.create(createMockSession({ status: 'pending' }));
+            await storage.create(createMockSession({ status: 'auth_required' }));
 
             const rows = mockNeon.listSessions();
             const expiresMs = new Date(rows[0].expires_at!).getTime();
@@ -513,7 +503,7 @@ test.describe('NeonStorageBackend', () => {
         });
 
         test('promotion to active clears expires_at', async () => {
-            const session = createMockSession({ status: 'pending' });
+            const session = createMockSession({ status: 'auth_required' });
             await storage.create(session);
             expect(mockNeon.listSessions()[0].expires_at).not.toBeNull();
 

@@ -19,7 +19,7 @@ async function createSession() {
     callbackUrl: redirectUrl,
     serverOptions: { transport: { type: 'streamable-http' } },
     createdAt: Date.now(),
-    status: 'pending',
+    status: 'auth_required',
   });
 }
 

@@ -1,5 +1,9 @@
 import { client } from "@mcp-ts/client";
 import { NextResponse } from "next/server";
+import {
+  normalizeToolPolicyForUpdate,
+  TOOL_POLICY_METADATA_KEY,
+} from "../../../../../app/lib/tool-policy";
 
 export const dynamic = "force-dynamic";
 
@@ -77,8 +81,20 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "serverId is required" }, { status: 400 });
     }
 
+    const { toolPolicy, metadata, ...rest } = body;
+    const rawPolicy =
+      toolPolicy !== undefined ? toolPolicy : metadata?.[TOOL_POLICY_METADATA_KEY];
+    const nextMetadata =
+      rawPolicy !== undefined
+        ? {
+            ...(metadata && typeof metadata === "object" ? metadata : {}),
+            [TOOL_POLICY_METADATA_KEY]: normalizeToolPolicyForUpdate(rawPolicy),
+          }
+        : metadata;
+
     const updated = await client.mcpServers.update({
-      ...body,
+      ...rest,
+      ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
       userId,
       serverId,
     });

@@ -1,5 +1,5 @@
 import { McpServer, inputRequired, isInputRequiredResult } from "@modelcontextprotocol/server";
-import { McpManager } from "@mcp-ts/client";
+import { McpClient } from "@mcp-ts/client";
 import type { McpObservabilityEvent } from "@mcp-ts/client";
 import {
   createToolRouter,
@@ -12,6 +12,7 @@ import { getRequestContext } from "./request-context";
 import { readInputRequiredOptions, setMcpServerEra } from "./elicitation";
 import { asJsonObject, errorResponse, jsonResponse } from "./tool-result";
 import { withDownstreamToolAnalytics } from "./instrumentation";
+import { createAppToolPolicyMiddleware } from "../../../app/lib/tool-policy";
 import { publishRemoteCatalogForUser } from "./bridge-session-access";
 import { buildRemoteCatalogFromClients } from "./remote-catalog";
 import { buildLocalToolServers } from "./local-bridge-tools";
@@ -49,18 +50,20 @@ function handleObservability(event: McpObservabilityEvent): void {
 export async function getMcpManager(
   userId: string,
   options: { publishOnConnect?: boolean } = {},
-): Promise<McpManager> {
+): Promise<McpClient> {
   const context = getRequestContext();
   const publishCatalog = async () => {
     if (!context.env) return;
     try {
-      const catalog = await buildRemoteCatalogFromClients(manager.getClients());
+      const catalog = await buildRemoteCatalogFromClients(Object.values(manager.connections));
       await publishRemoteCatalogForUser(context.env, userId, catalog);
     } catch {
       // A downstream catalog refresh is best effort.
     }
   };
-  const manager = new McpManager(userId, {
+  const manager = new McpClient({
+    userId,
+    middlewares: [createAppToolPolicyMiddleware()],
     client: {
       capabilities: {
         elicitation: { form: {}, url: {} },
@@ -81,7 +84,7 @@ export async function getMcpManager(
 
 async function withMcpManager<T>(
   userId: string,
-  fn: (manager: McpManager) => Promise<T>
+  fn: (manager: McpClient) => Promise<T>
 ): Promise<T> {
   const manager = await getMcpManager(userId);
   return await fn(manager);
@@ -98,7 +101,7 @@ function normalizeCodeModeScript(script: string): string {
 
 async function withToolRouter<T>(
   userId: string,
-  fn: (router: ToolRouter, manager: McpManager, localServers: Awaited<ReturnType<typeof buildLocalToolServers>>) => Promise<T> | T
+  fn: (router: ToolRouter, manager: McpClient, localServers: Awaited<ReturnType<typeof buildLocalToolServers>>) => Promise<T> | T
 ): Promise<T> {
   return withMcpManager(userId, async (manager) => {
     const localServers = await buildLocalToolServers();
@@ -188,9 +191,7 @@ export function registerMcpCoreTools(server: McpServer): void {
       return await withToolRouter(userId, async (router, manager, localServers) => {
         const toolSchema = router.getToolSchemas({ toolIds: [toolId] })[0];
         const [serverId] = toolId.split("::");
-        const connectedClient = manager.getClients().find(
-          (client) => client.session?.serverId === (toolSchema?.serverId ?? serverId)
-        );
+        const connectedClient = manager.connections[toolSchema?.serverId ?? serverId];
         const localServer = localServers.find(
           (server) => server.serverId === (toolSchema?.serverId ?? serverId)
         );

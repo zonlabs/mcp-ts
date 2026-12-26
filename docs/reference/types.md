@@ -74,7 +74,7 @@ interface Session {
   expiresAt?: number | null;
   headers?: Record<string, string>;
   authUrl?: string | null;
-  toolPolicy?: ToolPolicy;
+  metadata?: Record<string, string>;
   clientInformation?: OAuthClientInformationMixed | null;
   tokens?: OAuthTokens | null;
   codeVerifier?: string | null;

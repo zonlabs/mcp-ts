@@ -68,7 +68,6 @@
             "pages": [
               "nextjs",
               "react",
-              "vue",
               "node-express"
             ]
           },
@@ -95,12 +94,12 @@
                 ]
               },
               {
-                "group": "Tool Policy",
-                "icon": "shield",
+                "group": "Middleware",
+                "icon": "layers",
                 "expanded": false,
                 "pages": [
-                  "tool-policy/overview",
-                  "tool-policy/configuration"
+                  "middleware/overview",
+                  "middleware/configuration"
                 ]
               },
               {

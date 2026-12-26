@@ -13,12 +13,11 @@ CREATE TABLE IF NOT EXISTS public.mcp_sessions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ,
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'active')),
+    status TEXT NOT NULL DEFAULT 'auth_required'
+        CHECK (status IN ('active', 'auth_required', 'error')),
     headers JSONB,
     auth_url TEXT,
     enabled BOOLEAN DEFAULT true,
-    tool_policy JSONB, -- optional, see docs/tool-policy
     -- Runtime OAuth credentials (stored in-session, no separate credentials table)
     client_information JSONB,
     tokens JSONB,

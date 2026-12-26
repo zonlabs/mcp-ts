@@ -1,9 +1,11 @@
 import { createNextMcpHandler } from "@mcp-ts/client";
+import { createAppToolPolicyMiddleware } from "../../../../../app/lib/tool-policy";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const handler = createNextMcpHandler({
+  middlewares: [createAppToolPolicyMiddleware()],
   clientDefaults: {
     clientName: "next-example",
     client: {

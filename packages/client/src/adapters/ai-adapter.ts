@@ -168,9 +168,10 @@ export class AIAdapter {
         serverId?: string;
         execute: (args: any) => Promise<any>;
     }>> {
-        const isProvider = typeof (this.client as BaseClientProvider).getClients === 'function';
+        const connections = (this.client as BaseClientProvider).connections;
+        const isProvider = connections !== null && typeof connections === 'object';
         if (isProvider) {
-            const clients = (this.client as BaseClientProvider).getClients();
+            const clients = Object.values(connections);
 
             const results = await Promise.all(
                 clients.map(async (client) => {

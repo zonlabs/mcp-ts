@@ -63,7 +63,7 @@ test.describe('RedisStorageBackend', () => {
         });
 
         test('should set short TTL on pending sessions', async () => {
-            const session = createMockSession({ status: 'pending' });
+            const session = createMockSession({ status: 'auth_required' });
 
             await storage.create(session);
 

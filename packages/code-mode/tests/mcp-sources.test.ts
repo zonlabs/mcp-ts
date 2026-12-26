@@ -52,28 +52,28 @@ test("mcpServer: serverUrl is set to empty string when getServerUrl returns empt
 
 test("mcpServers: propagates serverUrl from multiple clients", () => {
   const servers = mcpServers({
-    getClients: () => [
-      {
+    connections: {
+      server_a: {
         listTools: async () => ({ tools: [] }),
         callTool: async () => ({}),
         getServerId: () => "server_a",
         getServerName: () => "Server A",
         getServerUrl: () => "https://a.example.com/mcp",
       },
-      {
+      server_b: {
         listTools: async () => ({ tools: [] }),
         callTool: async () => ({}),
         getServerId: () => "server_b",
         getServerName: () => "Server B",
         getServerUrl: () => "https://b.example.com/mcp",
       },
-      {
+      server_c: {
         listTools: async () => ({ tools: [] }),
         callTool: async () => ({}),
         getServerId: () => "server_c",
         getServerName: () => "Server C",
       },
-    ],
+    },
   });
 
   assert.equal(servers.length, 3);

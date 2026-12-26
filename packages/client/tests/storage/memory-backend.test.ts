@@ -37,7 +37,7 @@ test.describe('MemoryStorageBackend', () => {
             await storage.create(session);
 
             let retrieved = await storage.get(session.userId, session.sessionId);
-            expect(retrieved?.status).toBe('pending');
+            expect(retrieved?.status).toBe('auth_required');
             expect(retrieved?.expiresAt).toBeGreaterThan(Date.now());
 
             await storage.update(session.userId, session.sessionId, { status: 'active' });
@@ -64,23 +64,21 @@ test.describe('MemoryStorageBackend', () => {
             expect(retrieved?.serverId).toBe(session.serverId);
         });
 
-        test('should round-trip session tool policy updates', async () => {
+        test('should round-trip session metadata updates', async () => {
             const session = createMockSession();
             await storage.create(session);
 
             await storage.update(session.userId, session.sessionId, {
-                toolPolicy: {
-                    mode: 'allowlist',
-                    toolIds: ['github::get_issue', 'github::list_pull_requests'],
-                    updatedAt: 1780076400000,
+                metadata: {
+                    tenantId: 'acme',
+                    region: 'us-east',
                 },
             });
 
             const retrieved = await storage.get(session.userId, session.sessionId);
-            expect(retrieved?.toolPolicy).toEqual({
-                mode: 'allowlist',
-                toolIds: ['github::get_issue', 'github::list_pull_requests'],
-                updatedAt: 1780076400000,
+            expect(retrieved?.metadata).toEqual({
+                tenantId: 'acme',
+                region: 'us-east',
             });
         });
         test('should throw if session does not exist', async () => {

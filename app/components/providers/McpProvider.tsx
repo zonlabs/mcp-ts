@@ -1,8 +1,16 @@
 'use client';
 
-import React, { createContext, useContext, useMemo, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useMemo, useRef, useState, useCallback } from 'react';
 import { useMcp, type McpConnection, type InputRequiredCallOptions } from '@mcp-ts/client/react';
 import type { ToolAccessResult, ToolPolicy } from '@/types/mcp';
+import {
+  buildToolAccessResult,
+  filterToolsByPolicy,
+  normalizeToolPolicyForUpdate,
+  parseToolPolicyMetadata,
+  resolveCanonicalToolId,
+  withToolPolicyMetadata,
+} from '@/lib/tool-policy';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { openAuthPopup } from '@/lib/auth-popup-utils';
 
@@ -102,6 +110,9 @@ function McpProviderInner({
   userId: string;
 }) {
   const authInFlightStatesRef = useRef<Set<string>>(new Set());
+  const [policyOverrides, setPolicyOverrides] = useState<
+    Record<string, { policy: ToolPolicy; metadata: Record<string, string> }>
+  >({});
 
   const mcp = useMcp({
     url: '/api/mcp/sse',
@@ -142,69 +153,121 @@ function McpProviderInner({
     },
   });
 
+  const connections = useMemo(() => {
+    if (Object.keys(policyOverrides).length === 0) {
+      return mcp.connections;
+    }
+    return mcp.connections.map((conn) => {
+      const override = policyOverrides[conn.sessionId];
+      if (!override) return conn;
+      const rawTools = (conn as any).allTools || conn.tools || [];
+      return {
+        ...conn,
+        metadata: override.metadata,
+        allTools: rawTools,
+        tools: filterToolsByPolicy(rawTools, override.policy, conn.serverId),
+      };
+    });
+  }, [mcp.connections, policyOverrides]);
+
   const connectionMap = useMemo(() => {
     const map: Record<string, McpConnection> = {};
-    for (const conn of mcp.connections) {
+    for (const conn of connections) {
       map[conn.sessionId] = conn;
     }
     return map;
-  }, [mcp.connections]);
+  }, [connections]);
 
   const activeConnections = useMemo(() => {
-    return mcp.connections.filter((c) => c.state === 'READY');
-  }, [mcp.connections]);
+    return connections.filter((c) => c.state === 'READY');
+  }, [connections]);
 
   const activeConnectionCount = activeConnections.length;
 
   const getToolAccess = useCallback(async (sessionId: string): Promise<ToolAccessResult> => {
     const conn = connectionMap[sessionId];
     const rawTools = (conn as any)?.allTools || conn?.tools || [];
-    const policy = conn?.toolPolicy || { mode: 'all' as const, toolIds: [] };
-    const serverId = conn?.serverId || '';
-
-    return {
-      toolPolicy: policy,
-      tools: rawTools.map((t: any) => {
-        const canonicalId = (serverId && !t.name.includes('::')) ? `${serverId}::${t.name}` : (t.id || t.name);
-        const isAllowed = policy.mode === 'all'
-          ? true
-          : policy.mode === 'allowlist'
-            ? policy.toolIds.includes(canonicalId) || policy.toolIds.includes(t.name)
-            : !policy.toolIds.includes(canonicalId) && !policy.toolIds.includes(t.name);
-
-        return {
-          ...t,
-          toolId: canonicalId,
-          allowed: isAllowed,
-        };
-      }),
-      toolCount: rawTools.length,
-      allowedToolCount: rawTools.length,
-    };
+    const policy = parseToolPolicyMetadata(conn?.metadata);
+    return buildToolAccessResult(rawTools, policy, conn?.serverId);
   }, [connectionMap]);
 
   const updateToolPolicy = useCallback(async (
     sessionId: string,
     policy: { mode: ToolPolicy['mode']; toolIds?: string[] }
   ) => {
-    if (typeof mcp.updateToolPolicy === 'function') {
-      const conn = connectionMap[sessionId];
-      const serverId = conn?.serverId || '';
+    const conn = connectionMap[sessionId];
+    const canonicalToolIds = policy.toolIds?.map((id) =>
+      resolveCanonicalToolId(conn?.serverId, id)
+    );
 
-      const canonicalToolIds = policy.toolIds?.map((id) => {
-        if (serverId && !id.includes('::')) {
-          return `${serverId}::${id}`;
+    const optimisticPolicy = normalizeToolPolicyForUpdate({
+      mode: policy.mode,
+      toolIds: canonicalToolIds,
+    });
+    const optimisticMetadata = withToolPolicyMetadata(conn?.metadata, optimisticPolicy);
+    const previousOverride = policyOverrides[sessionId];
+
+    // Update UI immediately without waiting for a refresh round-trip
+    setPolicyOverrides((prev) => ({
+      ...prev,
+      [sessionId]: { policy: optimisticPolicy, metadata: optimisticMetadata },
+    }));
+
+    try {
+      const res = await fetch('/api/mcp/tool-policy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-mcp-user-id': userId,
+        },
+        body: JSON.stringify({
+          sessionId,
+          toolPolicy: {
+            mode: policy.mode,
+            toolIds: canonicalToolIds,
+          },
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Failed to update tool policy' }));
+        throw new Error(err.error || 'Failed to update tool policy');
+      }
+
+      const result = await res.json() as {
+        success: boolean;
+        toolPolicy: ToolPolicy;
+        metadata: Record<string, string>;
+      };
+
+      // Hydrate local state directly from the API response (no extra mcp.refresh() DB call)
+      setPolicyOverrides((prev) => ({
+        ...prev,
+        [sessionId]: {
+          policy: result.toolPolicy,
+          metadata: result.metadata,
+        },
+      }));
+
+      const rawTools = (conn as any)?.allTools || conn?.tools || [];
+      return {
+        ...result,
+        tools: filterToolsByPolicy(rawTools, result.toolPolicy, conn?.serverId),
+      };
+    } catch (error) {
+      // Roll back optimistic override on failure
+      setPolicyOverrides((prev) => {
+        const next = { ...prev };
+        if (previousOverride) {
+          next[sessionId] = previousOverride;
+        } else {
+          delete next[sessionId];
         }
-        return id;
+        return next;
       });
-
-      return mcp.updateToolPolicy(sessionId, {
-        mode: policy.mode,
-        toolIds: canonicalToolIds,
-      });
+      throw error;
     }
-    return null;
-  }, [mcp, connectionMap]);
+  }, [connectionMap, policyOverrides, userId]);
 
   const callTool = useCallback(async (
     sessionId: string,
@@ -216,7 +279,7 @@ function McpProviderInner({
   }, [mcp]);
 
   const contextValue = useMemo<McpContextValue>(() => ({
-    connections: mcp.connections,
+    connections,
     connectionMap,
     activeConnections,
     activeConnectionCount,
@@ -238,7 +301,7 @@ function McpProviderInner({
     sseClient: mcp.sseClient,
     refresh: mcp.refresh,
   }), [
-    mcp.connections,
+    connections,
     connectionMap,
     activeConnections,
     activeConnectionCount,

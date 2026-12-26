@@ -19,7 +19,7 @@ import { buildRemoteCatalogFromClients } from "./remote-catalog";
  */
 export async function buildRemoteCatalog(userId: string): Promise<CatalogSnapshot> {
   const manager = await getMcpManager(userId, { publishOnConnect: false });
-  return buildRemoteCatalogFromClients(manager.getClients());
+  return buildRemoteCatalogFromClients(Object.values(manager.connections));
 }
 
 /**
@@ -33,11 +33,7 @@ export async function buildRemoteCatalog(userId: string): Promise<CatalogSnapsho
  */
 export async function callRemoteTool(userId: string, call: ToolCallParams): Promise<unknown> {
   const manager = await getMcpManager(userId, { publishOnConnect: false });
-  const client = manager
-    .getClients()
-    .find((candidate) =>
-      [candidate.session?.serverId, candidate.session?.serverName].includes(call.serverId),
-    );
+  const client = manager.connections[call.serverId];
   if (!client) {
     throw new BridgeProtocolError(
       JSON_RPC_ERROR_CODES.serverUnavailable,

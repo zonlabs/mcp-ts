@@ -62,8 +62,7 @@ src/
 │   └── handlers/     # SSE & Next.js handlers
 ├── client/           # Client-side implementations
 │   ├── core/         # SSE client & core logic
-│   ├── react/        # React hooks
-│   └── vue/          # Vue composables
+│   └── react/        # React hooks
 ├── adapters/         # Framework integrations (Vercel AI, LangChain, Mastra, AG-UI)
 └── shared/           # Shared types & utilities
 
@@ -161,7 +160,7 @@ Use this template when creating a pull request:
 ## Which area of the project does this PR affect?
 
 - [ ] `server` (MCP client, handlers)
-- [ ] `client` (React, Vue, SSE client)
+- [ ] `client` (React, SSE client)
 - [ ] `adapters` (Vercel AI, LangChain, Mastra, AG-UI)
 - [ ] `storage` (Redis, SQLite, File, Memory backends)
 - [ ] `docs` (Docusaurus documentation)
@@ -227,7 +226,7 @@ Update docs in `docs/docs/`:
 - `installation.md` - Setup changes
 - `api-reference.md` - API changes
 - `storage-backends.md` - Storage backend docs
-- Framework guides: `react.md`, `nextjs.md`, `vue.md`, etc.
+- Framework guides: `react.md`, `nextjs.md`, etc.
 
 ## Build & Exports
 

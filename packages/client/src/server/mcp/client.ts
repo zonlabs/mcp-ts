@@ -21,6 +21,13 @@ import {
   fetchWithinUrlPolicy,
   validateUrlPolicy,
 } from './url-policy.js';
+import {
+  composeMiddleware,
+  getHookMiddlewares,
+  type ListToolsContext,
+  type McpMiddleware,
+  type ToolCallContext,
+} from './middleware.js';
 import { isTransportNotImplemented } from './errors.js';
 import { Emitter, type McpConnectionEvent, type McpObservabilityEvent, type McpConnectionState } from '../../shared/events.js';
 import { UnauthorizedError } from '../../shared/errors.js';
@@ -28,9 +35,12 @@ import { sessions } from '../storage/index.js';
 import {
   isInputRequiredResult,
   validateInputRequiredOptions,
+  type BaseClient,
+  type BaseClientProvider,
   type InputRequiredCallOptions,
   type SessionInfo,
 } from '../../shared/types.js';
+import { McpManager } from './manager.js';
 import type { Session, SessionStatus, SessionStore, StoredMcpSdkClientOptions, StoredMcpTransportOptions, StoredMcpServerOptions } from '../storage/types.js';
 import {
   MCP_CLIENT_NAME,
@@ -150,6 +160,22 @@ export function mergeMcpSdkClientOptions(
   };
 }
 
+/**
+ * Single server entry for `new McpClient({ userId, mcpServers: { ... } })`.
+ */
+export interface McpServerConfig {
+  url: string;
+  serverId?: string;
+  serverName?: string;
+  callbackUrl?: string;
+  headers?: Record<string, string>;
+  transport?: StoredMcpTransportOptions;
+  metadata?: Record<string, string>;
+}
+
+/**
+ * Configuration options for creating an `McpClient` instance.
+ */
 export interface MCPOAuthClientOptions {
   serverUrl?: string;
   serverName?: string;
@@ -157,7 +183,7 @@ export interface MCPOAuthClientOptions {
   onRedirect?: (url: string) => void;
   userId: string;
   serverId?: string; /** Optional - loaded from session if not provided */
-  sessionId: string; /** Required - primary key for session lookup */
+  sessionId?: string; /** Required for single-server mode; omit for multi-server mode */
   transport?: StoredMcpTransportOptions | null;
   headers?: Record<string, string>;
   /** OAuth Client Metadata (optional - user application info) */
@@ -185,17 +211,15 @@ export interface MCPOAuthClientOptions {
    */
   cachedCredentials?: { tokens?: OAuthTokens };
   /**
-   * When true, skips the redundant session-existence check in ensureSession().
-   * Set by callers that have already confirmed the session exists in storage
-   * (e.g. getOrCreateClient, getSession, finishAuth in sse-handler).
-   * Saves one round-trip per reconnection.
+   * Existing persisted session snapshot, when the caller has already loaded
+   * it from storage (e.g. `SSEConnectionManager`, `McpManager`, `McpServersResource`).
+   *
+   * When provided, skips the redundant session-existence lookup in `ensureSession()`
+   * and seeds `_persistedStatus` from `session.status`. Fresh storage reads are still
+   * used on operations that require up-to-date state (e.g. middleware contexts on
+   * `callTool()` / `listTools()`).
    */
-  hasSession?: boolean;
-  /**
-   * Known persisted session status when `hasSession` is true.
-   * Ensures `saveSession('active')` does not skip promoting a `pending` session to `active`.
-   */
-  sessionStatus?: SessionStatus;
+  session?: Session;
   /**
    * Custom session store override. When provided, all storage operations
    * (get/create/update/delete) use this store instead of the default global.
@@ -225,6 +249,11 @@ export interface MCPOAuthClientOptions {
    */
   urlPolicy?: UrlPolicy | false;
   /**
+   * Composable hook-based middlewares applied to `McpClient` operations
+   * (`onCallTool`, `onListTools`).
+   */
+  middlewares?: readonly McpMiddleware[];
+  /**
    * Maximum completed OAuth / step-up authorization rounds allowed per scope set within
    * the sliding window before failing to break infinite auth loops.
    * @default 3
@@ -241,6 +270,33 @@ export interface MCPOAuthClientOptions {
    * Use it to attach your own reference IDs (e.g. a catalog server ID, tenant ID, etc.).
    */
   metadata?: Record<string, string>;
+
+  // -------------------------------------------------------------------------
+  // Multi-server mode options
+  // -------------------------------------------------------------------------
+
+  /**
+   * Optional multi-server config map (same shape as Claude Desktop / Cursor).
+   * When provided, `McpClient` connects to each configured server and aggregates
+   * tools/calls across them.
+   */
+  mcpServers?: Record<string, McpServerConfig>;
+  /** Connection timeout in ms for multi-server mode. */
+  timeout?: number;
+  /** Maximum retry attempts for multi-server mode. */
+  maxRetries?: number;
+  /** Delay between retries in ms for multi-server mode. */
+  retryDelay?: number;
+  /** Called when a managed session connects in multi-server mode. */
+  onSessionConnected?: (sessionId: string, client: McpClient) => void;
+  /** Called when a managed session is evicted in multi-server mode. */
+  onSessionEvicted?: (sessionId: string) => void;
+  /** Called when a managed session fails in multi-server mode. */
+  onSessionFailed?: (sessionId: string, error: unknown) => void;
+  /** Called when a managed session emits a list_changed event in multi-server mode. */
+  onListChanged?: (sessionId: string, event: McpListChangedEvent) => void;
+  /** Called for observability events (DB reads/writes, lifecycle, errors) in multi-server mode. */
+  onObservabilityEvent?: (event: McpObservabilityEvent) => void;
 }
 
 export type McpClientOptions = MCPOAuthClientOptions;
@@ -268,11 +324,11 @@ export interface McpListChangedEvent {
  * const { tools } = await client.listTools();
  * ```
  */
-export class McpClient {
+export class McpClient implements BaseClient, BaseClientProvider {
   private client: Client;
   public oauthProvider: OAuthClientProvider | null = null;
   private transport: StreamableHTTPClientTransport | SSEClientTransport | null = null;
-  private config!: MCPOAuthClientOptions;
+  private config!: MCPOAuthClientOptions & { sessionId: string };
   private createdAt?: number;
   private _serverInfo: Implementation | undefined;
   private _negotiatedProtocolVersion: string | undefined;
@@ -286,6 +342,8 @@ export class McpClient {
   private _restoredListSubscription: McpSubscription | undefined;
   private _persistedStatus: SessionStatus | undefined;
   private _store!: SessionStore;
+  private readonly middlewares: readonly McpMiddleware[];
+  private readonly manager: McpManager | null = null;
 
   /** Event emitters for connection lifecycle */
   private readonly _onConnectionEvent = new Emitter<McpConnectionEvent>();
@@ -317,11 +375,14 @@ export class McpClient {
     if (options.urlPolicy && typeof options.urlPolicy === 'object') {
       validateUrlPolicy(options.urlPolicy);
     }
+    const hasSingleTarget = Boolean(options.sessionId || options.serverUrl || options.session);
+    const shouldAggregate = Boolean(options.mcpServers) || !hasSingleTarget;
     this.config = {
       ...options,
+      sessionId: options.sessionId ?? '',
       client: mergeMcpSdkClientOptions(options.serverOptions?.client, options.client),
     };
-    this._persistedStatus = options.sessionStatus;
+    this._persistedStatus = options.session?.status;
     this._transportSessionId = options.transport?.sessionId ?? options.serverOptions?.transport?.sessionId;
     this._authorizationRounds = options.resetAuthorizationRounds
       ? undefined
@@ -331,7 +392,61 @@ export class McpClient {
       this.oauthProvider = options.oauthProvider;
     }
 
+    this.middlewares = options.middlewares ?? [];
+    if (shouldAggregate) {
+      this.manager = this.createManager(options.mcpServers);
+    }
     this.client = this.createSdkClient();
+  }
+
+  private createManager(mcpServers?: Record<string, McpServerConfig>): McpManager {
+    const sessionProvider = mcpServers
+      ? async (): Promise<Session[]> => {
+          const now = Date.now();
+          return Object.entries(mcpServers).map(([name, serverConfig]) => {
+            const serverId = serverConfig.serverId ?? name;
+            return {
+              sessionId: `sess_${serverId}_${nanoid(8)}`,
+              userId: this.config.userId,
+              serverId,
+              serverName: serverConfig.serverName ?? name,
+              serverUrl: serverConfig.url,
+              callbackUrl:
+                serverConfig.callbackUrl ??
+                this.config.callbackUrl ??
+                'http://localhost/oauth/callback',
+              headers: serverConfig.headers,
+              serverOptions: serverConfig.transport
+                ? { transport: serverConfig.transport }
+                : undefined,
+              metadata: serverConfig.metadata,
+              status: 'active',
+              enabled: true,
+              createdAt: now,
+              updatedAt: now,
+            };
+          });
+        }
+      : undefined;
+
+    return new McpManager(this.config.userId, {
+      ...(this.config.timeout !== undefined ? { timeout: this.config.timeout } : {}),
+      ...(this.config.maxRetries !== undefined ? { maxRetries: this.config.maxRetries } : {}),
+      ...(this.config.retryDelay !== undefined ? { retryDelay: this.config.retryDelay } : {}),
+      ...(sessionProvider ? { sessionProvider } : {}),
+      sessionStore: this._store,
+      onSessionConnected: this.config.onSessionConnected,
+      onSessionEvicted: this.config.onSessionEvicted,
+      onSessionFailed: this.config.onSessionFailed,
+      onListChanged: this.config.onListChanged,
+      onObservabilityEvent: this.config.onObservabilityEvent,
+      client: this.config.client,
+      logger: this.config.logger,
+      scopeForRefresh: this.config.scopeForRefresh,
+      dpop: this.config.dpop,
+      urlPolicy: this.config.urlPolicy,
+      middlewares: this.middlewares,
+    });
   }
 
   private createListChangedHandlers(
@@ -879,10 +994,9 @@ export class McpClient {
       id: nanoid(),
     });
 
-    // Create session row BEFORE persisting credentials (FK constraint on mcp_credentials)
-    // When hasSession is set by the caller, the session is guaranteed
-    // to exist — skip the redundant round-trip.
-    const existingSession = this.config.hasSession ? {} as Session : await this._store.get(this.config.userId, this.config.sessionId);
+    // Create session row BEFORE persisting credentials (FK constraint on mcp_credentials).
+    // When `session` is provided by the caller, reuse it to skip the redundant lookup.
+    const existingSession = this.config.session ?? await this._store.get(this.config.userId, this.config.sessionId);
     if (!existingSession) {
       this.createdAt = Date.now();
       const updatedAt = this.createdAt;
@@ -898,9 +1012,9 @@ export class McpClient {
       await this._store.create({
         ...this.storageSession,
         updatedAt,
-        status: 'pending',
+        status: 'auth_required',
       });
-      this._persistedStatus = 'pending';
+      this._persistedStatus = 'auth_required';
     } else if (!this._persistedStatus && existingSession.status) {
       this._persistedStatus = existingSession.status;
     }
@@ -924,7 +1038,7 @@ export class McpClient {
     }
 
     const storedOptions = this.getStoredServerOptions();
-    if (this.config.hasSession) {
+    if (this.config.session) {
       if (status === 'active' && this._persistedStatus === 'active') {
         const currentOptions = this.config.serverOptions;
         const unchanged =
@@ -1059,6 +1173,11 @@ export class McpClient {
    * @throws {Error} When connection fails for other reasons.
    */
   async connect(): Promise<void> {
+    if (this.manager) {
+      await this.manager.connect();
+      return;
+    }
+
     this.clearCatalogCaches();
     await this.closeRestoredListSubscription();
     // Close any existing transport so we can negotiate a fresh session.
@@ -1188,7 +1307,7 @@ export class McpClient {
           timestamp: Date.now(),
           id: nanoid(),
         });
-        await this.saveSession('pending');
+        await this.saveSession('auth_required');
 
         if (this.config.serverId) {
           this._onConnectionEvent.fire({
@@ -1280,7 +1399,7 @@ export class McpClient {
       this._authorizationRounds = completeAuthorizationRound(this._authorizationRounds, state);
       // Persist completed authorization round immediately before tryConnect() so a
       // post-exchange 401/failure cannot lose the round counter or wipe an active session.
-      await this.saveSession(this._persistedStatus ?? 'pending');
+      await this.saveSession(this._persistedStatus ?? 'auth_required');
 
       this.emitStateChange('AUTHENTICATED');
       this.emitStateChange('CONNECTING');
@@ -1338,11 +1457,8 @@ export class McpClient {
   /**
    * Lists all available tools from the connected MCP server without emitting
    * discovery events. The result is cached in memory for the lifetime of the
-   * connection — subsequent callers (e.g. `gateway.listTools()` running right
+   * connection — subsequent callers (e.g. `listTools({ filtered: true })` running right
    * after `fetchTools()`) pay zero extra network cost.
-   *
-   * Gateways use this to apply a tool-access policy before publishing the
-   * filtered list to agents or UI state.
    *
    * @returns The full list of tools from the remote server (cached after first call).
    * @throws {Error} When the client is not connected or the request times out.
@@ -1466,16 +1582,42 @@ export class McpClient {
    * @returns List of tools with their schemas and descriptions
    * @throws {Error} When client is not connected
    */
+  /**
+   * Returns managed `BaseClient` instances keyed strictly by `serverId`.
+   */
+  get connections(): Record<string, BaseClient> {
+    if (this.manager) {
+      return this.manager.connections;
+    }
+    const serverId = this.config.serverId ?? this.session?.serverId;
+    return serverId ? { [serverId]: this } : {};
+  }
+
   async listTools(): Promise<ListToolsResult> {
+    if (this.manager) {
+      return await this.manager.listTools();
+    }
+
     this.emitStateChange('DISCOVERING');
 
     try {
-      const tools = await this.fetchTools();
+      const session = (await this._store.get(this.config.userId, this.config.sessionId)) ?? undefined;
+      const ctx: ListToolsContext = {
+        userId: this.config.userId,
+        sessionId: this.config.sessionId,
+        serverId: this.config.serverId ?? session?.serverId,
+        session,
+      };
+      const execute = composeMiddleware(
+        getHookMiddlewares(this.middlewares, 'onListTools'),
+        async () => ({ tools: await this.fetchTools() }),
+      );
+      const result = await execute(ctx);
 
       this.emitStateChange('READY');
-      this.emitProgress(`Discovered ${tools.length} tools`);
+      this.emitProgress(`Discovered ${result.tools.length} tools`);
 
-      return { tools };
+      return result;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to list tools';
       this.emitError(errorMessage, 'validation');
@@ -1530,7 +1672,36 @@ export class McpClient {
     toolArgs: Record<string, unknown>,
     options?: InputRequiredCallOptions,
   ): Promise<CallToolResult | InputRequiredResult> {
+    if (this.manager) {
+      return (await this.manager.callTool(toolName, toolArgs, options)) as
+        | CallToolResult
+        | InputRequiredResult;
+    }
+
     const validatedOptions = validateInputRequiredOptions(options);
+    const session = (await this._store.get(this.config.userId, this.config.sessionId)) ?? undefined;
+    const ctx: ToolCallContext = {
+      userId: this.config.userId,
+      sessionId: this.config.sessionId,
+      serverId: this.config.serverId ?? session?.serverId,
+      session,
+      toolName,
+      args: toolArgs,
+      options: validatedOptions,
+    };
+
+    const execute = composeMiddleware(
+      getHookMiddlewares(this.middlewares, 'onCallTool'),
+      (finalCtx) => this.executeToolCall(finalCtx),
+    );
+
+    return await execute(ctx);
+  }
+
+  private async executeToolCall(
+    ctx: ToolCallContext,
+  ): Promise<CallToolResult | InputRequiredResult> {
+    const { toolName, args: toolArgs, options: validatedOptions } = ctx;
     const params = this.applyInputRequiredParams(
       {
         name: toolName,
@@ -1891,6 +2062,9 @@ export class McpClient {
    * @returns True if connected, false otherwise
    */
   isConnected(): boolean {
+    if (this.manager) {
+      return Object.values(this.manager.connections).some((client) => client.isConnected());
+    }
     return this.client.transport !== undefined;
   }
 
@@ -1912,6 +2086,11 @@ export class McpClient {
    * (e.g. server already restarted, 404/405 responses) are silently ignored.
    */
   async disconnect(options?: { terminateSession?: boolean }): Promise<void> {
+    if (this.manager) {
+      await this.manager.disconnect(options);
+      return;
+    }
+
     const shouldTerminate = options?.terminateSession ?? true;
     // Retire the OAuth provider synchronously before any async teardown so
     // concurrent background refreshes cannot write stale credentials to storage.

@@ -349,8 +349,9 @@ export class ToolRouter {
     if (Array.isArray(this.client)) {
       return this.client;
     }
-    if (typeof (this.client as ToolClientProvider).getClients === 'function') {
-      return (this.client as ToolClientProvider).getClients();
+    const connections = (this.client as ToolClientProvider).connections;
+    if (connections !== null && typeof connections === 'object') {
+      return Object.values(connections);
     }
     // Single client
     return [this.client as unknown as ToolClient];

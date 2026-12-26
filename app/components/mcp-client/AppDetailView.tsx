@@ -37,6 +37,7 @@ import { UserSession } from "@/components/providers/AuthProvider";
 import { ServerIcon } from "@/components/common/ServerIcon";
 import { findConnectionForServer } from "@/lib/mcp/connection-utils";
 import { useMcpContext } from "@/components/providers/McpProvider";
+import { isToolAllowed as isPolicyToolAllowed, parseToolPolicyMetadata } from "@/lib/tool-policy";
 import { useUserServers } from "@/hooks/useUserServers";
 import { Button } from "@/components/ui/button";
 import { SimpleTooltip } from "@/components/ui/tooltip";
@@ -159,19 +160,9 @@ export function AppDetailView({
     return groups;
   }, [allTools]);
 
-  const isToolAllowed = (tool: ToolInfo) => {
-    const policy = stored?.toolPolicy;
-    if (!policy || policy.mode === "all") return true;
-    const serverId = stored?.serverId || "";
-    const toolId = (serverId && !tool.name.includes("::")) ? `${serverId}::${tool.name}` : ((tool as any).toolId || tool.name);
-    if (policy.mode === "allowlist") {
-      return policy.toolIds.includes(toolId) || policy.toolIds.includes(tool.name);
-    }
-    if (policy.mode === "denylist") {
-      return !policy.toolIds.includes(toolId) && !policy.toolIds.includes(tool.name);
-    }
-    return true;
-  };
+  const storedPolicy = useMemo(() => parseToolPolicyMetadata(stored?.metadata), [stored?.metadata]);
+  const isToolAllowed = (tool: ToolInfo) =>
+    isPolicyToolAllowed(storedPolicy, tool.name, stored?.serverId);
 
   const handleToggleConnect = async () => {
     setIsActionPending(true);
@@ -507,9 +498,9 @@ export function AppDetailView({
             <h2 className="text-xs font-mono uppercase tracking-wider text-muted-foreground font-semibold">
               App Capabilities & Tools ({allTools.length})
             </h2>
-            {stored?.toolPolicy && stored.toolPolicy.mode !== "all" && (
+            {storedPolicy && storedPolicy.mode !== "all" && (
               <span className="text-[11px] font-mono text-muted-foreground">
-                Policy: <span className="text-foreground capitalize">{stored.toolPolicy.mode}</span>
+                Policy: <span className="text-foreground capitalize">{storedPolicy.mode}</span>
               </span>
             )}
           </div>

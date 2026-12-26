@@ -4,7 +4,7 @@ const OAUTH_STATE_SEPARATOR = '.';
 
 const serverIdAlphabet = customAlphabet(
     'abcdefghijklmnopqrstuvwxyz0123456789',
-    12
+    8
 );
 
 /**
@@ -35,7 +35,7 @@ export function generateSessionId(): string {
 
 /**
  * Generates a short server ID suitable for use in tool names.
- * 12-char alphanumeric string that keeps tool_<serverId>_<toolName> under 64 chars.
+ * 8-char alphanumeric string.
  */
 export function generateServerId(): string {
     return serverIdAlphabet();

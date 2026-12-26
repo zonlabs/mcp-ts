@@ -38,7 +38,7 @@ test.describe('session mutation events', () => {
         });
 
         await sessions.create(session);
-        await sessions.update(session.userId, session.sessionId, { status: 'pending' });
+        await sessions.update(session.userId, session.sessionId, { status: 'auth_required' });
         await sessions.delete(session.userId, session.sessionId);
         unsubscribe();
 
@@ -53,7 +53,7 @@ test.describe('session mutation events', () => {
                 type: 'update',
                 userId: session.userId,
                 sessionId: session.sessionId,
-                patch: { status: 'pending' },
+                patch: { status: 'auth_required' },
             },
             {
                 type: 'delete',
@@ -93,10 +93,10 @@ test.describe('session mutation events', () => {
 
         await sessions.create(session);
         unsubscribe();
-        await sessions.update(session.userId, session.sessionId, { status: 'pending' });
+        await sessions.update(session.userId, session.sessionId, { status: 'auth_required' });
 
         expect(events).toEqual(['first:create']);
         const stored = await sessions.get(session.userId, session.sessionId);
-        expect(stored?.status).toBe('pending');
+        expect(stored?.status).toBe('auth_required');
     });
 });

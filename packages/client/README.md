@@ -212,17 +212,17 @@ Pass all user MCP servers seamlessly to `generateText` or `streamText`:
 
 ```typescript
 // app/api/chat/route.ts
-import { McpManager } from '@mcp-ts/client';
+import { McpClient } from '@mcp-ts/client';
 import { AIAdapter } from '@mcp-ts/client/adapters/ai';
 import { streamText } from 'ai';
 import { openai } from '@ai-sdk/openai';
 
 export async function POST(req: Request) {
   const { messages, userId } = await req.json();
-  const manager = new McpManager(userId);
-  await manager.connect();
+  const client = new McpClient({ userId });
+  await client.connect();
 
-  const adapter = new AIAdapter(manager);
+  const adapter = new AIAdapter(client);
   const tools = await adapter.getTools();
 
   const result = streamText({
@@ -238,10 +238,10 @@ export async function POST(req: Request) {
 ### AG-UI Adapter
 
 ```typescript
-import { McpManager } from '@mcp-ts/client';
+import { McpClient } from '@mcp-ts/client';
 import { AguiAdapter } from '@mcp-ts/client/adapters/agui-adapter';
 
-const client = new McpManager('user_123');
+const client = new McpClient({ userId: 'user_123' });
 await client.connect();
 
 const adapter = new AguiAdapter(client);
@@ -251,10 +251,10 @@ const tools = await adapter.getTools();
 ### Mastra Adapter
 
 ```typescript
-import { McpManager } from '@mcp-ts/client';
+import { McpClient } from '@mcp-ts/client';
 import { MastraAdapter } from '@mcp-ts/client/adapters/mastra-adapter';
 
-const client = new McpManager('user_123');
+const client = new McpClient({ userId: 'user_123' });
 await client.connect();
 
 const tools = await MastraAdapter.getTools(client);
@@ -263,13 +263,13 @@ const tools = await MastraAdapter.getTools(client);
 ### LangChain Adapter
 
 ```typescript
-import { McpManager } from '@mcp-ts/client';
+import { McpClient } from '@mcp-ts/client';
 import { LangChainAdapter } from '@mcp-ts/client/adapters/langchain';
 
-const manager = new McpManager('user_123');
-await manager.connect();
+const client = new McpClient({ userId: 'user_123' });
+await client.connect();
 
-const adapter = new LangChainAdapter(manager);
+const adapter = new LangChainAdapter(client);
 const tools = await adapter.getTools();
 ```
 
@@ -281,12 +281,12 @@ Execute MCP tools server-side when using remote agent frameworks (LangGraph, Aut
 
 ```typescript
 import { HttpAgent } from '@ag-ui/client';
-import { McpManager } from '@mcp-ts/client';
+import { McpClient } from '@mcp-ts/client';
 import { AguiAdapter } from '@mcp-ts/client/adapters/agui-adapter';
 import { createMcpMiddleware } from '@mcp-ts/client/adapters/agui-middleware';
 
 // 1. Connect to MCP servers
-const client = new McpManager('user_123');
+const client = new McpClient({ userId: 'user_123' });
 await client.connect();
 
 // 2. Extract tools
@@ -343,18 +343,18 @@ export function ToolRenderer() {
 For users with dozens or hundreds of tools, `ToolRouter` dynamically injects discovery meta-tools (`mcp_search_tools`, `mcp_execute_tool`) into the LLM context, reducing token usage by up to 95%:
 
 ```typescript
-import { McpManager, ToolRouter } from '@mcp-ts/client';
+import { McpClient, ToolRouter } from '@mcp-ts/client';
 import { AIAdapter } from '@mcp-ts/client/adapters/ai';
 
-const manager = new McpManager('user_123');
-await manager.connect();
+const client = new McpClient({ userId: 'user_123' });
+await client.connect();
 
 // 1. Dynamic discovery via ToolRouter (BM25 search + pinned tools):
-const router = new ToolRouter(manager, {
+const router = new ToolRouter(client, {
   pinnedTools: ['slack_send_message'],
 });
 
-const adapter = new AIAdapter(manager, { toolRouter: router });
+const adapter = new AIAdapter(client, { toolRouter: router });
 const tools = await adapter.getTools();
 
 // 2. OR zero-token dynamic context via AI SDK v7 deferLoading:

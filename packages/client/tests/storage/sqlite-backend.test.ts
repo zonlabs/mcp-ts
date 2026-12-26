@@ -96,7 +96,7 @@ test.describe('SqliteStorage', () => {
     test.describe('cleanupExpired', () => {
         test('should remove expired sessions', async () => {
             const session = createMockSession({
-                status: 'pending',
+                status: 'auth_required',
                 createdAt: Date.now() - STATE_EXPIRATION_MS - 1000,
             });
             await storage.create(session);

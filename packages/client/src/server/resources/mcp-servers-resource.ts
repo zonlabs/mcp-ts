@@ -59,7 +59,7 @@ import {
   toSession,
   toSessionPatch,
 } from './transformers.js';
-import { assertToolAllowed, filterToolsByPolicy } from '../storage/tool-policy.js';
+import type { McpMiddleware } from '../mcp/middleware.js';
 
 
 export interface McpServersResourceOptions {
@@ -76,6 +76,8 @@ export interface McpServersResourceOptions {
   dpop?: DpopProviderOption;
   /** Outbound URL / SSRF policy enforced on server URLs, OAuth discovery, and redirect hops. */
   urlPolicy?: UrlPolicy | false;
+  /** Composable hook-based middlewares applied to managed `McpClient` instances. */
+  middlewares?: readonly McpMiddleware[];
 }
 
 /**
@@ -90,6 +92,7 @@ export class McpServersResource {
   private readonly scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
   private readonly dpop?: DpopProviderOption;
   private readonly urlPolicy?: UrlPolicy | false;
+  private readonly middlewares?: readonly McpMiddleware[];
   private readonly clientPool = new Map<string, McpClient>();
 
   constructor(options: McpServersResourceOptions = {}) {
@@ -103,6 +106,7 @@ export class McpServersResource {
     this.scopeForRefresh = options.scopeForRefresh;
     this.dpop = options.dpop;
     this.urlPolicy = options.urlPolicy;
+    this.middlewares = options.middlewares;
   }
 
   private getEffectiveUrlPolicy(): UrlPolicy | undefined {
@@ -143,7 +147,8 @@ export class McpServersResource {
       scopeForRefresh: this.scopeForRefresh,
       dpop: this.dpop,
       urlPolicy: this.urlPolicy,
-      sessionStatus: session.status,
+      middlewares: this.middlewares,
+      session,
       sessionStore: this.storage,
       ...overrides,
     });
@@ -296,6 +301,8 @@ export class McpServersResource {
     if (session.enabled !== false) {
       // Validate connectivity and authentication
       const mcpClient = this.createClientForSession(session, {
+        // Session is not persisted in storage yet during the initial create() probe
+        session: undefined,
         onRedirect: (url: string) => {
           authRedirectUrl = url;
         },
@@ -306,7 +313,7 @@ export class McpServersResource {
         providerAuthUrl = (mcpClient.oauthProvider as any)?.authUrl;
         const hasAuthUrl = Boolean(authRedirectUrl || providerAuthUrl);
         if (hasAuthUrl) {
-          session.status = 'pending';
+          session.status = 'auth_required';
         } else {
           session.status = 'active';
           if (session.metadata?.lastError) {
@@ -318,7 +325,7 @@ export class McpServersResource {
         providerAuthUrl = (mcpClient.oauthProvider as any)?.authUrl;
         const hasAuthUrl = Boolean(authRedirectUrl || providerAuthUrl);
         if (hasAuthUrl) {
-          session.status = 'pending';
+          session.status = 'auth_required';
         } else {
           const isAuthError =
             err?.message?.toLowerCase().includes('unauthorized') ||
@@ -330,7 +337,7 @@ export class McpServersResource {
             ...(session.metadata || {}),
             lastError: err?.message || (isAuthError ? 'Authentication required for MCP server' : 'Server unreachable'),
           };
-          session.status = 'pending';
+          session.status = isAuthError ? 'auth_required' : 'error';
         }
       } finally {
         // Always disconnect the temporary probe client — it is not pooled
@@ -351,7 +358,6 @@ export class McpServersResource {
         status: session.status,
         enabled: session.enabled,
         ...(session.metadata !== undefined ? { metadata: session.metadata } : {}),
-        ...(session.toolPolicy !== undefined ? { toolPolicy: session.toolPolicy } : {}),
         ...(resolvedAuthUrl ? { authUrl: resolvedAuthUrl } : {}),
         ...(session.serverOptions
           ? { serverOptions: { ...existing.serverOptions, ...session.serverOptions } }
@@ -377,7 +383,7 @@ export class McpServersResource {
     }
 
     const result = toMcpServer(persisted);
-    if (resolvedAuthUrl && session.status === 'pending') {
+    if (resolvedAuthUrl && session.status === 'auth_required') {
       result.status = {
         state: 'auth_required',
         authorizationUrl: resolvedAuthUrl,
@@ -581,12 +587,9 @@ export class McpServersResource {
 
   /**
    * Lists available tools from an MCP server.
-   *
-   * By default returns all tools so management UIs can inspect and configure
-   * allow/denylists. Pass `{ filtered: true }` to apply the server's toolPolicy.
    */
   async listTools(
-    params: McpServersListToolsParameters & { filtered?: boolean }
+    params: McpServersListToolsParameters
   ): Promise<McpServersListToolsResponse> {
     if (!params.userId || !params.serverId) {
       throw new Error('userId and serverId are required');
@@ -600,28 +603,23 @@ export class McpServersResource {
     }
     const client = await this.getClient(params.userId, params.serverId);
     const result = await client.listTools();
-    const tools = params.filtered && session.toolPolicy
-      ? filterToolsByPolicy(result.tools, session.toolPolicy, session.serverId)
-      : result.tools;
-    return { tools };
+    return { tools: result.tools };
   }
 
   /**
    * Executes a tool on an MCP server.
    *
-   * Enforces the server's toolPolicy by default. Pass `{ bypassPolicy: true }`
-   * only for administrative diagnostics. Pass `{ allowInputRequired: true }`
-   * (plus `inputResponses`/`requestState` on follow-up rounds) for stateless
-   * MCP 2026-07-28 elicitation/input-required flows.
+   * Pass `{ allowInputRequired: true }` (plus `inputResponses`/`requestState`
+   * on follow-up rounds) for stateless MCP 2026-07-28 elicitation/input-required flows.
    */
   async callTool(
-    params: McpServersCallToolParameters & { bypassPolicy?: boolean; allowInputRequired?: false }
+    params: McpServersCallToolParameters & { allowInputRequired?: false }
   ): Promise<CallToolResult>;
   async callTool(
-    params: McpServersCallToolParameters & { bypassPolicy?: boolean }
+    params: McpServersCallToolParameters
   ): Promise<CallToolResult | InputRequiredResult>;
   async callTool(
-    params: McpServersCallToolParameters & { bypassPolicy?: boolean }
+    params: McpServersCallToolParameters
   ): Promise<CallToolResult | InputRequiredResult> {
     if (!params.userId || !params.serverId || !params.toolName) {
       throw new Error('userId, serverId, and toolName are required');
@@ -633,23 +631,20 @@ export class McpServersResource {
     if (session.enabled === false) {
       throw new Error(`MCP server "${params.serverId}" is disabled`);
     }
-    if (!params.bypassPolicy && session.toolPolicy) {
-      assertToolAllowed(session.toolPolicy, params.toolName, session.serverId);
-    }
     const client = await this.getClient(params.userId, params.serverId);
-    const inputOptions =
+    const callOptions =
       params.allowInputRequired !== undefined ||
         params.inputResponses !== undefined ||
         params.requestState !== undefined
         ? {
-          allowInputRequired: params.allowInputRequired,
-          inputResponses: params.inputResponses,
-          requestState: params.requestState,
+          ...(params.allowInputRequired !== undefined ? { allowInputRequired: params.allowInputRequired } : {}),
+          ...(params.inputResponses !== undefined ? { inputResponses: params.inputResponses } : {}),
+          ...(params.requestState !== undefined ? { requestState: params.requestState } : {}),
         }
         : undefined;
     try {
-      return inputOptions
-        ? await client.callTool(params.toolName, params.args ?? {}, inputOptions)
+      return callOptions
+        ? await client.callTool(params.toolName, params.args ?? {}, callOptions)
         : await client.callTool(params.toolName, params.args ?? {});
     } catch (err) {
       // On error, evict the pooled client so next call reconnects cleanly
@@ -807,4 +802,3 @@ export class McpServersResource {
     return await client.readSkillDirectory(params.uri);
   }
 }
-

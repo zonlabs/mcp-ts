@@ -213,7 +213,7 @@ test.describe('SupabaseStorageBackend', () => {
 
         test('sets short expires_at for pending sessions', async () => {
             const before = Date.now();
-            await storage.create(createMockSession({ status: 'pending' }));
+            await storage.create(createMockSession({ status: 'auth_required' }));
 
             const row = mockSupabase._listSessions()[0];
             const expiresMs = new Date(row.expires_at).getTime();
@@ -307,7 +307,7 @@ test.describe('SupabaseStorageBackend', () => {
         });
 
         test('promotion to active clears pending expires_at', async () => {
-            const session = createMockSession({ status: 'pending' });
+            const session = createMockSession({ status: 'auth_required' });
             await storage.create(session);
             expect(mockSupabase._listSessions()[0].expires_at).not.toBeNull();
 
@@ -440,10 +440,10 @@ test.describe('SupabaseStorageBackend', () => {
     // ── cleanupExpired ───────────────────────────────────────────────────────
     test.describe('cleanupExpired', () => {
         test('deletes rows where expires_at is in the past', async () => {
-            await storage.create(createMockSession({ sessionId: 'alive', status: 'pending' }));
+            await storage.create(createMockSession({ sessionId: 'alive', status: 'auth_required' }));
             await storage.create(createMockSession({
                 sessionId: 'zombie',
-                status: 'pending',
+                status: 'auth_required',
                 createdAt: Date.now() - STATE_EXPIRATION_MS - 1000,
             }));
 

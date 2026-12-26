@@ -9,7 +9,8 @@ import {
   toolSearch,
 } from "ai";
 import { experimental_codeModeTool } from "@ai-sdk/code-mode";
-import { McpManager, isInputRequiredResult } from "@mcp-ts/client";
+import { McpClient, isInputRequiredResult } from "@mcp-ts/client";
+import { createAppToolPolicyMiddleware } from "@/lib/tool-policy";
 import { AIAdapter } from "@mcp-ts/client/adapters/ai";
 import { buildChatAgentInstructions, PINNED_REMOTE_TOOLS } from "@/agent/chat-agent-instructions";
 import { getModelConfig, resolveMaxTokens } from "@/lib/llm";
@@ -47,7 +48,12 @@ export async function createChatAgent(options: CreateChatAgentOptions = {}) {
   const memoryScope: MemoryScope = options.memoryScope ?? "global";
   const projectInstructions = options.projectInstructions || "";
 
-  const manager = new McpManager(userId, {
+  const manager = new McpClient({
+    userId,
+    timeout: 15000,
+    maxRetries: 2,
+    retryDelay: 1000,
+    middlewares: [createAppToolPolicyMiddleware()],
     client: {
       capabilities: {
         elicitation: { form: {}, url: {} },

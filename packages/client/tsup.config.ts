@@ -5,7 +5,6 @@ export default defineConfig({
     index: 'src/index.ts',
     sse: 'src/client/index.ts',
     react: 'src/client/react/index.ts',
-    vue: 'src/client/vue/index.ts',
     shared: 'src/shared/index.ts',
     'adapters/ai-adapter': 'src/adapters/ai-adapter.ts',
     'adapters/langchain-adapter': 'src/adapters/langchain-adapter.ts',
@@ -27,7 +26,6 @@ export default defineConfig({
   external: [
     'react',
     'react-dom',
-    'vue',
     'ioredis',
     '@modelcontextprotocol/client',
     /^@modelcontextprotocol\/client\/.*/,

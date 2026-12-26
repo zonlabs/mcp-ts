@@ -108,7 +108,7 @@ export function ServerCard({
   };
 
   const getPolicyBadge = () => {
-    const policy = server.toolPolicy;
+    const policy = server.metadata?.toolPolicy;
     if (!policy || policy.mode === "all") {
       return (
         <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground bg-muted/50 px-2 py-0.5 rounded">
@@ -135,7 +135,9 @@ export function ServerCard({
 
   const customMetadataEntries = React.useMemo(() => {
     if (!server.metadata || typeof server.metadata !== "object") return [];
-    return Object.entries(server.metadata).slice(0, 4);
+    return Object.entries(server.metadata)
+      .filter(([key]) => key !== "toolPolicy")
+      .slice(0, 4);
   }, [server.metadata]);
 
   return (

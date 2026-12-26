@@ -24,8 +24,10 @@ export interface McpServerItem {
       scopes?: string[];
     };
   };
-  toolPolicy?: ToolPolicy;
-  metadata?: Record<string, unknown>;
+  metadata?: {
+    toolPolicy?: ToolPolicy;
+    [key: string]: unknown;
+  };
   createdAt: string;
   updatedAt?: string;
 }

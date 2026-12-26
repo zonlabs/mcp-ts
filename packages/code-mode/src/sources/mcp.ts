@@ -20,7 +20,7 @@ export interface ToolClient {
 }
 
 export interface ToolClientProvider {
-  getClients(): ToolClient[];
+  readonly connections: Record<string, ToolClient>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -89,10 +89,7 @@ export function mcpServer(serverId: string, client: ToolClient, serverName?: str
  * (e.g. McpManager).
  */
 export function mcpServers(provider: ToolClientProvider): ToolServer[] {
-  return provider.getClients().map((client, index) =>
-    mcpServer(
-      client.getServerId?.() ?? `mcp_${index + 1}`,
-      client
-    )
+  return Object.entries(provider.connections).map(([serverId, client]) =>
+    mcpServer(serverId, client)
   );
 }

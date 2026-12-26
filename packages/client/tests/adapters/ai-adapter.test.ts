@@ -114,7 +114,10 @@ test.describe('AIAdapter', () => {
         const alphaClient = createRouterClient('alpha-server', 'Alpha Server', 'alpha-session');
         const betaClient = createRouterClient('beta-server', 'Beta Server', 'beta-session');
         const router = new ToolRouter([alphaClient as any, betaClient as any], { pinnedTools: ['duplicate_tool'] });
-        const adapter = new AIAdapter({ getClients: () => [alphaClient as any, betaClient as any] } as any, { toolRouter: router });
+        const adapter = new AIAdapter(
+            { connections: { 'alpha-server': alphaClient as any, 'beta-server': betaClient as any } } as any,
+            { toolRouter: router }
+        );
 
         const tools = await adapter.getTools();
         const keys = Object.keys(tools);

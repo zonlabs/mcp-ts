@@ -22,7 +22,7 @@ test.describe('SSEConnectionManager connect duplicate handling', () => {
       callbackUrl: 'https://app.local/oauth/callback',
       serverOptions: { transport: { type: 'streamable-http' } },
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
     });
 
     const manager = new SSEConnectionManager(
@@ -295,7 +295,7 @@ test.describe('SSEConnectionManager connect duplicate handling', () => {
       callbackUrl: 'https://app.local/oauth/callback',
       serverOptions: { transport: { type: 'streamable-http' } },
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'auth_required',
     });
     await storage.patchCredentials('user-5', 'auth-session', {
       oauthState: {

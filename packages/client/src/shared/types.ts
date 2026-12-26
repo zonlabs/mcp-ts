@@ -127,7 +127,7 @@ export function validateInputRequiredOptions(
  */
 export interface BaseClient {
   isConnected(): boolean;
-  listTools(options?: { filtered?: boolean }): Promise<{ tools: Tool[] }>;
+  listTools(): Promise<{ tools: Tool[] }>;
   callTool(name: string, args: Record<string, unknown>, options?: InputRequiredCallOptions): Promise<any>;
   readonly session?: SessionInfo;
 }
@@ -136,13 +136,18 @@ export interface BaseClient {
 export type ToolClient = BaseClient;
 
 /**
- * A provider that manages multiple `BaseClient` instances.
+ * A provider that manages live `BaseClient` connections keyed strictly by `serverId`.
  *
- * `McpManager` satisfies this interface. Pass it directly
- * to `ToolRouter` or adapters to aggregate tools from all connected servers.
+ * ```ts
+ * manager.connections['github']           // live McpClient (the connection)
+ * manager.connections['github'].session   // SessionInfo (its session metadata)
+ * sessions.get(userId, sessionId)         // persisted DB row
+ * ```
+ *
+ * `McpManager` and multi-server `McpClient` satisfy this interface.
  */
 export interface BaseClientProvider {
-  getClients(): BaseClient[];
+  readonly connections: Record<string, BaseClient>;
 }
 
 /** Alias for `BaseClientProvider` */
@@ -282,14 +287,7 @@ export type ToolInfo = {
 
 // Transport type
 export type TransportType = 'sse' | 'streamable-http';
-export type SessionStatus = 'pending' | 'active';
-export type ToolPolicyMode = 'all' | 'allowlist' | 'denylist';
-
-export interface ToolPolicy {
-  mode: ToolPolicyMode;
-  toolIds: string[];
-  updatedAt?: number;
-}
+export type SessionStatus = 'active' | 'auth_required' | 'error';
 
 // SSE/RPC types
 export type McpRpcMethod =
@@ -310,8 +308,6 @@ export type McpRpcMethod =
   | 'getSkill'
   | 'readSkill'
   | 'readSkillDirectory'
-  | 'setToolPolicy'
-  | 'getToolPolicy'
   | 'updateSession';
 
 export interface McpRpcRequest {
@@ -408,18 +404,6 @@ export interface FinishAuthParams {
   iss?: string;
 }
 
-export interface SetToolPolicyParams {
-  sessionId: string;
-  toolPolicy: {
-    mode: ToolPolicyMode;
-    toolIds?: string[];
-  };
-}
-
-export interface GetToolPolicyParams {
-  sessionId: string;
-}
-
 export interface UpdateSessionParams {
   sessionId: string;
   enabled?: boolean;
@@ -438,8 +422,6 @@ export type McpRpcParams =
   | ReadSkillParams
   | ReadSkillDirectoryParams
   | FinishAuthParams
-  | SetToolPolicyParams
-  | GetToolPolicyParams
   | UpdateSessionParams
   | undefined;
 
@@ -465,7 +447,6 @@ export interface SessionInfo {
    * `pending` means auth is in progress and should be resumed explicitly by user action.
    */
   status?: SessionStatus;
-  toolPolicy?: ToolPolicy;
   enabled?: boolean;
   protocolEra?: ProtocolEra | null;
   protocolVersion?: string | null;
@@ -509,27 +490,8 @@ export interface ListToolsRpcResult {
   tools: Tool[];
 }
 
-export interface SetToolPolicyResult {
-  success: boolean;
-  toolPolicy: ToolPolicy;
-  tools: Tool[];
-  toolCount: number;
-}
-
 export interface UpdateSessionResult {
   success: boolean;
-}
-
-export type ToolAccessInfo = Tool & {
-  toolId: string;
-  allowed: boolean;
-};
-
-export interface GetToolPolicyResult {
-  toolPolicy: ToolPolicy;
-  tools: ToolAccessInfo[];
-  toolCount: number;
-  allowedToolCount: number;
 }
 
 export interface ListPromptsResult {
@@ -709,8 +671,6 @@ export interface McpServer {
   status: McpServerConnectionStatus;
   /** Authentication configuration for the MCP server. */
   auth: McpServerAuth;
-  /** Active tool policy restricting or allowing tool access. */
-  toolPolicy?: ToolPolicy;
   /** Arbitrary caller-supplied key-value metadata attached to this server. */
   metadata?: Record<string, unknown>;
   /** ISO timestamp when the server was created. */
@@ -752,8 +712,6 @@ export interface McpServersCreateParameters {
   serverId?: string;
   /** Optional OAuth callback URL. */
   callbackUrl?: string;
-  /** Optional tool access policy. */
-  toolPolicy?: ToolPolicy;
 }
 
 export interface McpServersGetByIdParameters {
@@ -780,8 +738,6 @@ export interface McpServersUpdateParameters {
   auth?: McpServerAuthRequest;
   /** Updated or merged metadata. */
   metadata?: Record<string, unknown>;
-  /** Updated tool access policy. */
-  toolPolicy?: ToolPolicy;
 }
 
 export interface McpServersDeleteParameters {
