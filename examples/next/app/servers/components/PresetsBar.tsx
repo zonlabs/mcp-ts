@@ -28,14 +28,6 @@ export const PRESETS: PresetServer[] = [
     metadata: { category: "documentation", provider: "context7" },
   },
   {
-    name: "Floo",
-    url: "https://api.getfloo.com/mcp",
-    description:
-      "Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage",
-    auth: { type: "bearer", token: "your-floo-api-key" },
-    metadata: { category: "deployment", provider: "floo" },
-  },
-  {
     name: "GitHub MCP",
     url: "https://mcp.github.com/mcp",
     description: "Manage repositories, pull requests, issues, and code search",
@@ -44,21 +36,6 @@ export const PRESETS: PresetServer[] = [
       headers: { "X-GitHub-Token": "ghp_demo_token_123" },
     },
     metadata: { category: "developer-tools", provider: "github" },
-  },
-  {
-    name: "Health Vietnam",
-    url: "https://healthvietnam.com/mcp",
-    description:
-      "Evidence-based medical guides and 41 WHO Asia-Pacific clinical calculators (read-only, zero-PHI)",
-    auth: { type: "none" },
-    metadata: { category: "knowledge", provider: "health-vietnam" },
-  },
-  {
-    name: "Magic Hour",
-    url: "https://mcp.magichour.ai/?profile=core",
-    description: "Create and edit video, images, and audio",
-    auth: { type: "bearer", token: "your-magic-hour-api-key" },
-    metadata: { category: "media", provider: "magic-hour" },
   },
 ];
 
