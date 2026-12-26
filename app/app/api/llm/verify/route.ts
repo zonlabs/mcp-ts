@@ -5,6 +5,10 @@ export interface VerifyKeyResult {
   label?: string | null;
   usage?: number | null;
   limit?: number | null;
+  remaining?: number | null;
+  totalCredits?: number | null;
+  totalUsage?: number | null;
+  accountBalance?: number | null;
   isFreeTier?: boolean;
   rateLimit?: {
     requests?: number;
@@ -25,14 +29,16 @@ export async function POST(req: Request) {
       );
     }
 
-    const response = await fetch('https://openrouter.ai/api/v1/auth/key', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'https://app.linkos.in',
-        'X-Title': 'LinkOS',
-      },
-    });
+    const headers = {
+      Authorization: `Bearer ${apiKey}`,
+      'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'https://app.linkos.in',
+      'X-Title': 'LinkOS',
+    };
+
+    const [response, creditsRes] = await Promise.all([
+      fetch('https://openrouter.ai/api/v1/auth/key', { method: 'GET', headers }),
+      fetch('https://openrouter.ai/api/v1/credits', { method: 'GET', headers }).catch(() => null),
+    ]);
 
     const data = await response.json().catch(() => null);
 
@@ -53,12 +59,38 @@ export async function POST(req: Request) {
     }
 
     const keyData = data?.data || {};
+    const usage = typeof keyData.usage === 'number' ? keyData.usage : null;
+    const limit = typeof keyData.limit === 'number' ? keyData.limit : null;
+    const remaining =
+      typeof keyData.limit_remaining === 'number'
+        ? keyData.limit_remaining
+        : limit !== null && usage !== null
+          ? Math.max(0, limit - usage)
+          : null;
+
+    let totalCredits: number | null = null;
+    let totalUsage: number | null = null;
+    let accountBalance: number | null = null;
+
+    if (creditsRes?.ok) {
+      const creditsData = await creditsRes.json().catch(() => null);
+      const c = creditsData?.data;
+      if (typeof c?.total_credits === 'number') totalCredits = c.total_credits;
+      if (typeof c?.total_usage === 'number') totalUsage = c.total_usage;
+      if (totalCredits !== null && totalUsage !== null) {
+        accountBalance = Math.max(0, totalCredits - totalUsage);
+      }
+    }
 
     return NextResponse.json<VerifyKeyResult>({
       valid: true,
       label: keyData.label || null,
-      usage: typeof keyData.usage === 'number' ? keyData.usage : null,
-      limit: typeof keyData.limit === 'number' ? keyData.limit : null,
+      usage,
+      limit,
+      remaining,
+      totalCredits,
+      totalUsage,
+      accountBalance,
       isFreeTier: Boolean(keyData.is_free_tier),
       rateLimit: keyData.rate_limit || null,
     });
