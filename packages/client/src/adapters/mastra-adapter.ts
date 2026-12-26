@@ -102,9 +102,10 @@ export class MastraAdapter {
      */
     async getTools(): Promise<Record<string, MastraTool>> {
         // Use duck typing instead of instanceof to handle module bundling issues
-        const isProvider = typeof (this.client as BaseClientProvider).getClients === 'function';
+        const connections = (this.client as BaseClientProvider).connections;
+        const isProvider = connections !== null && typeof connections === 'object';
         const clients = isProvider
-            ? (this.client as BaseClientProvider).getClients()
+            ? Object.values(connections)
             : [this.client as BaseClient];
 
         const results = await Promise.all(

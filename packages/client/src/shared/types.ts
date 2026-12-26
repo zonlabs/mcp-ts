@@ -136,13 +136,18 @@ export interface BaseClient {
 export type ToolClient = BaseClient;
 
 /**
- * A provider that manages multiple `BaseClient` instances.
+ * A provider that manages live `BaseClient` connections keyed strictly by `serverId`.
  *
- * `McpManager` satisfies this interface. Pass it directly
- * to `ToolRouter` or adapters to aggregate tools from all connected servers.
+ * ```ts
+ * manager.connections['github']           // live McpClient (the connection)
+ * manager.connections['github'].session   // SessionInfo (its session metadata)
+ * sessions.get(userId, sessionId)         // persisted DB row
+ * ```
+ *
+ * `McpManager` and multi-server `McpClient` satisfy this interface.
  */
 export interface BaseClientProvider {
-  getClients(): BaseClient[];
+  readonly connections: Record<string, BaseClient>;
 }
 
 /** Alias for `BaseClientProvider` */

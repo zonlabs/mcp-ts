@@ -18,7 +18,6 @@ type NeonRow = {
     status: SessionStatus;
     headers?: Record<string, string>;
     auth_url?: string | null;
-    tool_policy?: unknown;
     client_information?: unknown;
     tokens?: unknown;
     code_verifier?: unknown;
@@ -63,10 +62,6 @@ function createMockNeonSql() {
                 expires_at: params[12] as string | null,
             };
 
-            if (params.length >= 14 && params[13] !== undefined) {
-                row.tool_policy = params[13];
-            }
-
             sessions.push(row);
             return [];
         }
@@ -90,10 +85,6 @@ function createMockNeonSql() {
                 row.headers = params[6] as Record<string, string> | undefined;
                 row.auth_url = params[7] as string | null;
                 row.expires_at = params[8] as string | null;
-
-                if (params.length >= 11 && params[9] !== undefined) {
-                    row.tool_policy = params[9];
-                }
 
                 row.updated_at = new Date().toISOString();
                 return isReturningId ? [{ id: row.id }] : [];
@@ -169,8 +160,7 @@ function createMockNeonSql() {
                 if (normalized.includes('headers')) result.headers = row.headers;
                 if (normalized.includes('auth_url')) result.auth_url = row.auth_url;
                 if (normalized.includes('status')) result.status = row.status;
-                if (normalized.includes('tool_policy')) result.tool_policy = row.tool_policy;
-                                                                                if (normalized.includes('server_options')) result.server_options = row.server_options;
+                if (normalized.includes('server_options')) result.server_options = row.server_options;
                 return result;
             });
         }

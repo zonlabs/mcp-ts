@@ -61,7 +61,7 @@ test.describe('McpManager', () => {
         const multiClient = new McpManager(userId);
         await multiClient.connect();
 
-        const clients = multiClient.getClients();
+        const clients = Object.values(multiClient.connections);
         expect(connectCallCount).toBe(6);
         expect(clients.length).toBe(6);
         expect(clients[0].isConnected()).toBe(true);
@@ -100,7 +100,7 @@ test.describe('McpManager', () => {
 
         // Even though we fired connectSession twice, it should only spin up 1 physical connection 
         expect(connectCallCount).toBe(1);
-        expect(multiClient.getClients().length).toBe(1);
+        expect(Object.keys(multiClient.connections).length).toBe(1);
     });
 
     test('should apply retry logic when connections fail', async () => {
@@ -130,7 +130,7 @@ test.describe('McpManager', () => {
         // Should have retried exactly once after the failure
         expect(attemptCount).toBe(2);
         
-        const clients = multiClient.getClients();
+        const clients = Object.values(multiClient.connections);
         expect(clients.length).toBe(1);
         expect(clients[0].isConnected()).toBe(true);
     });
@@ -162,7 +162,7 @@ test.describe('McpManager', () => {
             
             // Base attempt + 1 retry = 2 attempts total
             expect(attemptCount).toBe(2);
-            expect(multiClient.getClients().length).toBe(0);
+            expect(Object.keys(multiClient.connections).length).toBe(0);
             expect(loggedErrors).toBeGreaterThan(0);
         } finally {
             if (consoleSpy) console.error = consoleSpy;
@@ -184,12 +184,12 @@ test.describe('McpManager', () => {
         const multiClient = new McpManager(userId);
         await (multiClient as any).connectSession(testSession);
         
-        const client = multiClient.getClients()[0];
+        const client = multiClient.connections.srv;
         expect(client.isConnected()).toBe(true);
 
         await multiClient.disconnect();
 
-        expect(multiClient.getClients().length).toBe(0);
+        expect(Object.keys(multiClient.connections).length).toBe(0);
         expect(client.isConnected()).toBe(false); // Because mock disconnect sets it to false
     });
 
@@ -222,8 +222,8 @@ test.describe('McpManager', () => {
         await multiClient.connect();
 
         expect(providerCalled).toBe(true);
-        expect(multiClient.getClients().length).toBe(1);
-        expect(multiClient.getClients()[0].isConnected()).toBe(true);
+        expect(Object.keys(multiClient.connections).length).toBe(1);
+        expect(multiClient.connections.srv.isConnected()).toBe(true);
     });
 
     test('should invoke onSessionConnected after successful connection', async () => {
@@ -278,7 +278,7 @@ test.describe('McpManager', () => {
         });
 
         await multiClient.connect();
-        expect(multiClient.getClients().length).toBe(1);
+        expect(Object.keys(multiClient.connections).length).toBe(1);
 
         // Now reconnect with a different session — the old client should be evicted
         const multiClient2 = new McpManager(userId, {
@@ -293,7 +293,7 @@ test.describe('McpManager', () => {
         await multiClient2.connect();
 
         expect(evictedSessions).toContain('stale-session');
-        expect(multiClient2.getClients().length).toBe(0);
+        expect(Object.keys(multiClient2.connections).length).toBe(0);
     });
 
     test('should invoke onSessionFailed when all retries are exhausted', async () => {

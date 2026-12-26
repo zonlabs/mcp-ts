@@ -143,7 +143,7 @@ export class AguiAdapter {
         }
 
         if (this.isProvider()) {
-            const clients = (this.client as BaseClientProvider).getClients();
+            const clients = Object.values((this.client as BaseClientProvider).connections);
             const results = await Promise.all(
                 clients.map((client) => this.transformTools(client))
             );
@@ -161,7 +161,7 @@ export class AguiAdapter {
         }
 
         if (this.isProvider()) {
-            const clients = (this.client as BaseClientProvider).getClients();
+            const clients = Object.values((this.client as BaseClientProvider).connections);
             const results = await Promise.all(
                 clients.map((client) => this.transformToolDefinitions(client))
             );
@@ -178,7 +178,8 @@ export class AguiAdapter {
     }
 
     private isProvider(): boolean {
-        return typeof (this.client as BaseClientProvider).getClients === 'function';
+        const connections = (this.client as BaseClientProvider).connections;
+        return connections !== null && typeof connections === 'object';
     }
 
     private async transformTools(client: ToolClient): Promise<AguiTool[]> {

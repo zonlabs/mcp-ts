@@ -3,7 +3,7 @@ import { McpClient, mergeMcpSdkClientOptions, type McpListChangedEvent, type Mcp
 import type { DpopProviderOption } from './storage-oauth-provider.js';
 import { validateUrlPolicy, type UrlPolicy } from './url-policy.js';
 import { sessions, withDbObservability, type Session, type SessionStore } from '../storage/index.js';
-import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, SessionInfo, InputRequiredCallOptions } from '../../shared/types.js';
+import type { BaseClient, BaseClientProvider, ToolClient, ToolClientProvider, InputRequiredCallOptions } from '../../shared/types.js';
 import type { McpMiddleware } from './middleware.js';
 
 // ---------------------------------------------------------------------------
@@ -145,10 +145,10 @@ export class McpManager implements BaseClientProvider {
         }
         this.userId = userId;
         this.options = {
-            timeout: DEFAULT_TIMEOUT_MS,
-            maxRetries: DEFAULT_MAX_RETRIES,
-            retryDelay: DEFAULT_RETRY_DELAY_MS,
             ...options,
+            timeout: options.timeout ?? DEFAULT_TIMEOUT_MS,
+            maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
+            retryDelay: options.retryDelay ?? DEFAULT_RETRY_DELAY_MS,
         };
 
         this._store = options.onObservabilityEvent
@@ -199,29 +199,24 @@ export class McpManager implements BaseClientProvider {
     }
 
     /**
-     * Returns all currently connected `BaseClient` instances.
-     *
-     * Use this to enumerate available tools across all connected servers,
-     * or to route a tool call to the right client by `serverId`.
+     * Returns all active `McpClient` instances keyed strictly by `serverId`.
      */
-    getClients(): BaseClient[] {
-        return [...this.clients];
-    }
-
-    /**
-     * Returns SessionInfo of currently connected sessions.
-     */
-    getSessions(): SessionInfo[] {
-        return this.clients
-            .map((client) => client.session)
-            .filter((s): s is SessionInfo => Boolean(s));
+    get connections(): Record<string, BaseClient> {
+        const map: Record<string, BaseClient> = {};
+        for (const client of this.clients) {
+            const serverId = client.session?.serverId;
+            if (serverId) {
+                map[serverId] = client;
+            }
+        }
+        return map;
     }
 
     /**
      * Lists all aggregated tools available across all connected servers for this user.
      */
     async listTools(): Promise<{ tools: Tool[] }> {
-        const clients = this.getClients();
+        const clients = Object.values(this.connections);
         const results = await Promise.all(
             clients.map(async (client) => {
                 try {
@@ -254,7 +249,7 @@ export class McpManager implements BaseClientProvider {
         args: Record<string, unknown>,
         options?: InputRequiredCallOptions,
     ): Promise<unknown> {
-        const clients = this.getClients();
+        const clients = Object.values(this.connections);
 
         // 1. Fast O(1) path: check if session ownership is already known
         const cachedSessionId = this.toolSessionMap.get(name);
@@ -263,7 +258,13 @@ export class McpManager implements BaseClientProvider {
             if (cachedClient) {
                 try {
                     return await cachedClient.callTool(name, args, options);
-                } catch {
+                } catch (error) {
+                    const err = error as { code?: number; message?: string };
+                    const isToolNotFound =
+                        err?.code === -32601 || /tool .*not found/i.test(err?.message ?? '');
+                    if (!isToolNotFound) {
+                        throw error;
+                    }
                     // Stale cache mapping, fall through to full parallel discovery
                     this.toolSessionMap.delete(name);
                 }
@@ -273,6 +274,9 @@ export class McpManager implements BaseClientProvider {
         // 2. Parallel scan across all clients simultaneously
         const clientMatches = await Promise.all(
             clients.map(async (client) => {
+                if (cachedSessionId && client.session?.sessionId === cachedSessionId) {
+                    return null;
+                }
                 try {
                     const { tools } = await client.listTools();
                     if (tools.some((t) => t.name === name)) {
@@ -320,8 +324,8 @@ export class McpManager implements BaseClientProvider {
      * Call this during server shutdown or when a user logs out to free up
      * underlying transport resources (SSE streams, HTTP connections, etc.).
      */
-    async disconnect(): Promise<void> {
-        await Promise.all(this.clients.map((client) => client.disconnect()));
+    async disconnect(options?: { terminateSession?: boolean }): Promise<void> {
+        await Promise.all(this.clients.map((client) => client.disconnect(options)));
         this.clients = [];
         this.toolSessionMap.clear();
     }

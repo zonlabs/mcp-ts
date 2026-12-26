@@ -183,7 +183,7 @@ export function toMcpServer(session: Session): McpServer {
  * Transforms create parameters into an internal Session record.
  */
 export function toSession(params: McpServersCreateParameters): Session {
-  const serverId = params.serverId || nanoid(12);
+  const serverId = params.serverId || nanoid(8);
   const sessionId = `sess_${serverId}_${nanoid(8)}`;
 
   const headers: Record<string, string> = {};

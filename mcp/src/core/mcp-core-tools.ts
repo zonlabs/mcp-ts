@@ -55,7 +55,7 @@ export async function getMcpManager(
   const publishCatalog = async () => {
     if (!context.env) return;
     try {
-      const catalog = await buildRemoteCatalogFromClients(manager.getClients());
+      const catalog = await buildRemoteCatalogFromClients(Object.values(manager.connections));
       await publishRemoteCatalogForUser(context.env, userId, catalog);
     } catch {
       // A downstream catalog refresh is best effort.
@@ -190,9 +190,7 @@ export function registerMcpCoreTools(server: McpServer): void {
       return await withToolRouter(userId, async (router, manager, localServers) => {
         const toolSchema = router.getToolSchemas({ toolIds: [toolId] })[0];
         const [serverId] = toolId.split("::");
-        const connectedClient = manager.getClients().find(
-          (client) => client.session?.serverId === (toolSchema?.serverId ?? serverId)
-        );
+        const connectedClient = manager.connections[toolSchema?.serverId ?? serverId];
         const localServer = localServers.find(
           (server) => server.serverId === (toolSchema?.serverId ?? serverId)
         );

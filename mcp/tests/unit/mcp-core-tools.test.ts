@@ -61,7 +61,11 @@ vi.mock("@mcp-ts/client", () => ({
     return {
       connect: mockMultiConnect,
       disconnect: mockMultiDisconnect,
-      getClients: mockMultiGetClients,
+      get connections() {
+        return Object.fromEntries(
+          mockMultiGetClients().map((client: any) => [client.session.serverId, client])
+        );
+      },
     };
   }),
 }));
@@ -75,9 +79,9 @@ vi.mock("@mcp-ts/tool-router", async () => {
       callTool: client.callTool,
     }),
     mcpServers: (provider: any) =>
-      provider.getClients().map((client: any, i: number) => ({
-        id: client.getServerId?.() ?? `mcp_${i + 1}`,
-        name: client.getServerName?.() ?? client.getServerId?.() ?? `mcp_${i + 1}`,
+      Object.entries(provider.connections).map(([serverId, client]: [string, any]) => ({
+        id: serverId,
+        name: client.session?.serverName ?? serverId,
         listTools: client.listTools,
         callTool: client.callTool,
       })),

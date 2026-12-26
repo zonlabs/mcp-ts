@@ -35,9 +35,12 @@ import { sessions } from '../storage/index.js';
 import {
   isInputRequiredResult,
   validateInputRequiredOptions,
+  type BaseClient,
+  type BaseClientProvider,
   type InputRequiredCallOptions,
   type SessionInfo,
 } from '../../shared/types.js';
+import { McpManager } from './manager.js';
 import type { Session, SessionStatus, SessionStore, StoredMcpSdkClientOptions, StoredMcpTransportOptions, StoredMcpServerOptions } from '../storage/types.js';
 import {
   MCP_CLIENT_NAME,
@@ -157,6 +160,22 @@ export function mergeMcpSdkClientOptions(
   };
 }
 
+/**
+ * Single server entry for `new McpClient({ userId, mcpServers: { ... } })`.
+ */
+export interface McpServerConfig {
+  url: string;
+  serverId?: string;
+  serverName?: string;
+  callbackUrl?: string;
+  headers?: Record<string, string>;
+  transport?: StoredMcpTransportOptions;
+  metadata?: Record<string, string>;
+}
+
+/**
+ * Configuration options for creating an `McpClient` instance.
+ */
 export interface MCPOAuthClientOptions {
   serverUrl?: string;
   serverName?: string;
@@ -164,7 +183,7 @@ export interface MCPOAuthClientOptions {
   onRedirect?: (url: string) => void;
   userId: string;
   serverId?: string; /** Optional - loaded from session if not provided */
-  sessionId: string; /** Required - primary key for session lookup */
+  sessionId?: string; /** Required for single-server mode; omit for multi-server mode */
   transport?: StoredMcpTransportOptions | null;
   headers?: Record<string, string>;
   /** OAuth Client Metadata (optional - user application info) */
@@ -251,6 +270,31 @@ export interface MCPOAuthClientOptions {
    * Use it to attach your own reference IDs (e.g. a catalog server ID, tenant ID, etc.).
    */
   metadata?: Record<string, string>;
+
+  // -------------------------------------------------------------------------
+  // Multi-server mode options
+  // -------------------------------------------------------------------------
+
+  /**
+   * Optional multi-server config map (same shape as Claude Desktop / Cursor).
+   * When provided, `McpClient` connects to each configured server and aggregates
+   * tools/calls across them.
+   */
+  mcpServers?: Record<string, McpServerConfig>;
+  /** Connection timeout in ms for multi-server mode. */
+  timeout?: number;
+  /** Maximum retry attempts for multi-server mode. */
+  maxRetries?: number;
+  /** Delay between retries in ms for multi-server mode. */
+  retryDelay?: number;
+  /** Called when a managed session connects in multi-server mode. */
+  onSessionConnected?: (sessionId: string, client: McpClient) => void;
+  /** Called when a managed session is evicted in multi-server mode. */
+  onSessionEvicted?: (sessionId: string) => void;
+  /** Called when a managed session fails in multi-server mode. */
+  onSessionFailed?: (sessionId: string, error: unknown) => void;
+  /** Called when a managed session emits a list_changed event in multi-server mode. */
+  onListChanged?: (sessionId: string, event: McpListChangedEvent) => void;
 }
 
 export type McpClientOptions = MCPOAuthClientOptions;
@@ -278,11 +322,11 @@ export interface McpListChangedEvent {
  * const { tools } = await client.listTools();
  * ```
  */
-export class McpClient {
+export class McpClient implements BaseClient, BaseClientProvider {
   private client: Client;
   public oauthProvider: OAuthClientProvider | null = null;
   private transport: StreamableHTTPClientTransport | SSEClientTransport | null = null;
-  private config!: MCPOAuthClientOptions;
+  private config!: MCPOAuthClientOptions & { sessionId: string };
   private createdAt?: number;
   private _serverInfo: Implementation | undefined;
   private _negotiatedProtocolVersion: string | undefined;
@@ -297,6 +341,7 @@ export class McpClient {
   private _persistedStatus: SessionStatus | undefined;
   private _store!: SessionStore;
   private readonly middlewares: readonly McpMiddleware[];
+  private readonly manager: McpManager | null = null;
 
   /** Event emitters for connection lifecycle */
   private readonly _onConnectionEvent = new Emitter<McpConnectionEvent>();
@@ -328,8 +373,11 @@ export class McpClient {
     if (options.urlPolicy && typeof options.urlPolicy === 'object') {
       validateUrlPolicy(options.urlPolicy);
     }
+    const hasSingleTarget = Boolean(options.sessionId || options.serverUrl || options.session);
+    const shouldAggregate = Boolean(options.mcpServers) || !hasSingleTarget;
     this.config = {
       ...options,
+      sessionId: options.sessionId ?? '',
       client: mergeMcpSdkClientOptions(options.serverOptions?.client, options.client),
     };
     this._persistedStatus = options.session?.status;
@@ -343,7 +391,59 @@ export class McpClient {
     }
 
     this.middlewares = options.middlewares ?? [];
+    if (shouldAggregate) {
+      this.manager = this.createManager(options.mcpServers);
+    }
     this.client = this.createSdkClient();
+  }
+
+  private createManager(mcpServers?: Record<string, McpServerConfig>): McpManager {
+    const sessionProvider = mcpServers
+      ? async (): Promise<Session[]> => {
+          const now = Date.now();
+          return Object.entries(mcpServers).map(([name, serverConfig]) => {
+            const serverId = serverConfig.serverId ?? name;
+            return {
+              sessionId: `sess_${serverId}_${nanoid(8)}`,
+              userId: this.config.userId,
+              serverId,
+              serverName: serverConfig.serverName ?? name,
+              serverUrl: serverConfig.url,
+              callbackUrl:
+                serverConfig.callbackUrl ??
+                this.config.callbackUrl ??
+                'http://localhost/oauth/callback',
+              headers: serverConfig.headers,
+              serverOptions: serverConfig.transport
+                ? { transport: serverConfig.transport }
+                : undefined,
+              metadata: serverConfig.metadata,
+              status: 'active',
+              enabled: true,
+              createdAt: now,
+              updatedAt: now,
+            };
+          });
+        }
+      : undefined;
+
+    return new McpManager(this.config.userId, {
+      ...(this.config.timeout !== undefined ? { timeout: this.config.timeout } : {}),
+      ...(this.config.maxRetries !== undefined ? { maxRetries: this.config.maxRetries } : {}),
+      ...(this.config.retryDelay !== undefined ? { retryDelay: this.config.retryDelay } : {}),
+      ...(sessionProvider ? { sessionProvider } : {}),
+      sessionStore: this._store,
+      onSessionConnected: this.config.onSessionConnected,
+      onSessionEvicted: this.config.onSessionEvicted,
+      onSessionFailed: this.config.onSessionFailed,
+      onListChanged: this.config.onListChanged,
+      client: this.config.client,
+      logger: this.config.logger,
+      scopeForRefresh: this.config.scopeForRefresh,
+      dpop: this.config.dpop,
+      urlPolicy: this.config.urlPolicy,
+      middlewares: this.middlewares,
+    });
   }
 
   private createListChangedHandlers(
@@ -1070,6 +1170,11 @@ export class McpClient {
    * @throws {Error} When connection fails for other reasons.
    */
   async connect(): Promise<void> {
+    if (this.manager) {
+      await this.manager.connect();
+      return;
+    }
+
     this.clearCatalogCaches();
     await this.closeRestoredListSubscription();
     // Close any existing transport so we can negotiate a fresh session.
@@ -1474,7 +1579,22 @@ export class McpClient {
    * @returns List of tools with their schemas and descriptions
    * @throws {Error} When client is not connected
    */
+  /**
+   * Returns managed `BaseClient` instances keyed strictly by `serverId`.
+   */
+  get connections(): Record<string, BaseClient> {
+    if (this.manager) {
+      return this.manager.connections;
+    }
+    const serverId = this.config.serverId ?? this.session?.serverId;
+    return serverId ? { [serverId]: this } : {};
+  }
+
   async listTools(): Promise<ListToolsResult> {
+    if (this.manager) {
+      return await this.manager.listTools();
+    }
+
     this.emitStateChange('DISCOVERING');
 
     try {
@@ -1549,6 +1669,12 @@ export class McpClient {
     toolArgs: Record<string, unknown>,
     options?: InputRequiredCallOptions,
   ): Promise<CallToolResult | InputRequiredResult> {
+    if (this.manager) {
+      return (await this.manager.callTool(toolName, toolArgs, options)) as
+        | CallToolResult
+        | InputRequiredResult;
+    }
+
     const validatedOptions = validateInputRequiredOptions(options);
     const session = (await this._store.get(this.config.userId, this.config.sessionId)) ?? undefined;
     const ctx: ToolCallContext = {
@@ -1933,6 +2059,9 @@ export class McpClient {
    * @returns True if connected, false otherwise
    */
   isConnected(): boolean {
+    if (this.manager) {
+      return Object.values(this.manager.connections).some((client) => client.isConnected());
+    }
     return this.client.transport !== undefined;
   }
 
@@ -1954,6 +2083,11 @@ export class McpClient {
    * (e.g. server already restarted, 404/405 responses) are silently ignored.
    */
   async disconnect(options?: { terminateSession?: boolean }): Promise<void> {
+    if (this.manager) {
+      await this.manager.disconnect(options);
+      return;
+    }
+
     const shouldTerminate = options?.terminateSession ?? true;
     // Retire the OAuth provider synchronously before any async teardown so
     // concurrent background refreshes cannot write stale credentials to storage.

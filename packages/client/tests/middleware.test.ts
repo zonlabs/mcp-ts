@@ -312,7 +312,7 @@ test.describe('McpMiddleware pipeline on McpClient', () => {
     const manager = new McpManager('mw-user', { sessionStore: storage });
     (manager as any).clients = [client];
 
-    expect(manager.getClients()[0]).toBe(client);
+    expect(manager.connections.github).toBe(client);
 
     await manager.callTool('get_issue', { id: 42 });
     expect(seen).toEqual(['github::get_issue']);

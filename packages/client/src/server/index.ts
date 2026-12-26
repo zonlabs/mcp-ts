@@ -12,6 +12,7 @@ export {
   type McpListType,
   type McpListChangedEvent,
   type MCPOAuthClientOptions,
+  type McpServerConfig,
 } from './mcp/client.js';
 export { UnauthorizedError } from '../shared/errors.js';
 export {

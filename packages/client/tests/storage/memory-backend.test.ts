@@ -70,20 +70,15 @@ test.describe('MemoryStorageBackend', () => {
 
             await storage.update(session.userId, session.sessionId, {
                 metadata: {
-                    toolPolicy: JSON.stringify({
-                        mode: 'allowlist',
-                        toolIds: ['github::get_issue', 'github::list_pull_requests'],
-                        updatedAt: 1780076400000,
-                    }),
+                    tenantId: 'acme',
+                    region: 'us-east',
                 },
             });
 
             const retrieved = await storage.get(session.userId, session.sessionId);
-            expect(retrieved?.metadata?.toolPolicy).toBeDefined();
-            expect(JSON.parse(retrieved!.metadata!.toolPolicy)).toEqual({
-                mode: 'allowlist',
-                toolIds: ['github::get_issue', 'github::list_pull_requests'],
-                updatedAt: 1780076400000,
+            expect(retrieved?.metadata).toEqual({
+                tenantId: 'acme',
+                region: 'us-east',
             });
         });
         test('should throw if session does not exist', async () => {
