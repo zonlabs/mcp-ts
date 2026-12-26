@@ -35,7 +35,7 @@ export function generateSessionId(): string {
 
 /**
  * Generates a short server ID suitable for use in tool names.
- * 8-char alphanumeric string matching Cloudflare Agents' convention.
+ * 8-char alphanumeric string.
  */
 export function generateServerId(): string {
     return serverIdAlphabet();
