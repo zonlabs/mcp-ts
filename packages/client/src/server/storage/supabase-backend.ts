@@ -210,7 +210,7 @@ export class SupabaseStorageBackend implements SessionStore {
     async get(userId: string, sessionId: string, options?: GetOptions): Promise<SessionResult | null> {
         const selection = options?.includeCredentials
             ? '*'
-            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, metadata';
+            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
 
         const { data, error } = await this.supabase
             .from('mcp_sessions')
@@ -232,7 +232,7 @@ export class SupabaseStorageBackend implements SessionStore {
     async findOne(userId: string, filter: SessionFilter, options?: GetOptions): Promise<SessionResult | null> {
         const selection = options?.includeCredentials
             ? '*'
-            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, metadata';
+            : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
 
         let query = this.supabase
             .from('mcp_sessions')

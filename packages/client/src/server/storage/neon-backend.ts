@@ -29,7 +29,6 @@ type NeonSessionRow = {
     headers?: unknown;
     auth_url?: string | null;
     status?: SessionStatus | null;
-    tool_policy?: unknown;
     client_information?: unknown;
     tokens?: unknown;
     discovery_state?: unknown;
@@ -285,7 +284,7 @@ export class NeonStorageBackend implements SessionStore {
         try {
             const selection = options?.includeCredentials
                 ? '*'
-                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, metadata';
+                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
 
             const rows = await this.sql.query(
                 `SELECT ${selection} FROM ${this.tableName} WHERE user_id = $1 AND session_id = $2`,
@@ -304,7 +303,7 @@ export class NeonStorageBackend implements SessionStore {
         try {
             const selection = options?.includeCredentials
                 ? '*'
-                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, tool_policy, enabled, metadata';
+                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
 
             const conditions: string[] = ['user_id = $1'];
             const params: unknown[] = [userId];
