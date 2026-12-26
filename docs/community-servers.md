@@ -82,4 +82,15 @@ To add a third-party MCP server, open a PR that adds **one `<Accordion>` entry**
     - **Docs:** [Magic Hour MCP](https://magichour.ai/mcp) · [API Keys](https://magichour.ai/developer?tab=api-keys)
     - **Notes:** Generations spend account credits. Prompts and supplied files are sent to Magic Hour.
   </Accordion>
+
+  <Accordion title="MartLLM — Make pictures, videos, music and speech">
+    - **Description:** Make pictures, videos, music and speech, and run text models, from one API key. Look up each model's price and options, and price a request before it runs.
+    - **Endpoint:** `https://api.martllm.com/mcp`
+    - **Transport:** Streamable HTTP
+    - **Auth:** OAuth (DCR) or Bearer API key
+    - **Access & Pricing:** Paid credits (prepaid balance). The read-only `https://api.martllm.com/mcp/public` endpoint needs no auth and serves `list_models`, `get_model` and `quote` for free.
+    - **Key Tools:** `list_models`, `get_model`, `quote`, `generate_image`, `edit_image`, `start_video`, `wait_job`, `make_speech`, `start_music`, `balance`
+    - **Docs:** [MartLLM MCP Docs](https://martllm.com/docs/mcp) · [API Keys](https://martllm.com/dashboard/keys)
+    - **Notes:** Tools that make something spend the prepaid balance behind the key or sign-in. Prompts and supplied files are sent to MartLLM and the model provider that serves the request.
+  </Accordion>
 </AccordionGroup>
