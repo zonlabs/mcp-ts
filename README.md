@@ -31,7 +31,9 @@
 
 <br />
 
-https://github.com/user-attachments/assets/fe5aa381-e063-45ce-91a1-238882344330
+<p align="center">
+  <img src="docs/images/cli-demo.gif" alt="@mcp-ts/cli demo" width="640" />
+</p>
 
 <br />
 
