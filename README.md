@@ -31,6 +31,10 @@
 
 <br />
 
+https://github.com/user-attachments/assets/fe5aa381-e063-45ce-91a1-238882344330
+
+<br />
+
 ## Why does `mcp-ts or toolkit` even exist?
 
 The idea of connecting AI applications to tools is not new, and the ecosystem offers many great frameworks, hosted services, and integration platforms (such as Composio, Nango, Smithery, FastMCP, Manufact, Klavis Strata, Cloudflare Agents, and Pipedream). Developers can choose whichever service or platform best fits their requirements.
@@ -95,31 +99,30 @@ If you already use a managed service/platform such as Smithery, Klavis Strata, C
 
 ## 💻 CLI (`@mcp-ts/cli`)
 
-https://github.com/user-attachments/assets/fe5aa381-e063-45ce-91a1-238882344330
+Give AI clients like **Gemini**, **Claude**, **ChatGPT**, and **Grok** access to tools on your local computer through LinkOS.
 
-Give AI clients like Gemini, Claude, ChatGPT, and Grok access to tools on your local machine through LinkOS:
+### 🚀 Getting Started
 
-```text
-AI Client (Gemini / Claude / ChatGPT / Grok)  <-->  LinkOS (mcp.linkos.in)  <-->  mcpa CLI  <-->  Local MCP Servers
-```
+1. **Add LinkOS MCP to your AI client**
 
-### Getting Started
+   Connect `https://mcp.linkos.in/mcp` in Gemini, Claude, ChatGPT, Grok, or any remote MCP-compatible client.
 
-1. **Connect LinkOS MCP to your AI client** — add `https://mcp.linkos.in/mcp` in Gemini, Claude, ChatGPT, Grok, or any remote MCP-compatible client.
-2. **Install the CLI** (provides both `mcpa` and `mcp-ts` commands):
+2. **Install the CLI** *(adds `mcpa` and `mcp-ts`)*
    ```bash
    npm install -g @mcp-ts/cli
    ```
-3. **Initialize your local MCP config** in the directory you want to work in:
+
+3. **Initialize local config**
    ```bash
    mcpa init
    ```
-   This creates `.mcpa/mcp.json` preconfigured with the `filesystem` MCP server. You can edit it to add or swap in other local servers (e.g. Windows MCP, Computer MCP, etc.) to give your client more capabilities.
-4. **Start the CLI and sign in**:
+   Creates `.mcpa/mcp.json` with `filesystem` by default. Edit it anytime to add or swap in other local servers (Windows MCP, Computer MCP, etc.).
+
+4. **Start and sign in**
    ```bash
    mcpa serve
    ```
-   On first run, it prompts you to sign in with LinkOS and bridges your local MCP servers to the remote LinkOS server — allowing your AI client to use your local computer through LinkOS.
+   Prompts you to sign in with LinkOS on first run, then bridges your local MCP servers so your AI client can use your computer.
 
 ### Quick Commands
 
