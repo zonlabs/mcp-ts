@@ -154,4 +154,29 @@ describe("BridgeSession socket ownership", () => {
       params: { servers: [] },
     });
   });
+
+  it("sends notifications/cancelled when invokeLocal times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const { bridgeSocket, session } = runtime({ userId: "user-123", initialized: true });
+      const pending = session.invokeLocal(
+        { serverId: "local:files", toolName: "write_file", arguments: { path: "a.md", content: "hi" } },
+        50,
+      );
+      const assertion = expect(pending).rejects.toThrow("Tool call timed out");
+      const outbound = JSON.parse(vi.mocked(bridgeSocket.send).mock.calls[0][0] as string);
+
+      await vi.advanceTimersByTimeAsync(50);
+      await assertion;
+
+      const cancelMsg = JSON.parse(vi.mocked(bridgeSocket.send).mock.calls[1][0] as string);
+      expect(cancelMsg).toEqual({
+        jsonrpc: "2.0",
+        method: BRIDGE_METHODS.cancelled,
+        params: { requestId: outbound.id, reason: "timeout" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

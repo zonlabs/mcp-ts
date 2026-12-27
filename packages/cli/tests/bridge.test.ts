@@ -21,15 +21,25 @@ class FakeSocket extends EventEmitter implements BridgeSocket {
   readyState = 0;
   sent: string[] = [];
   closed: { code?: number; reason?: string } | null = null;
+  terminated = false;
 
   send(data: string): void {
     this.sent.push(data);
   }
 
   close(code?: number, reason?: string): void {
+    if (code === 1004 || code === 1005 || code === 1006) {
+      throw new TypeError(`Invalid WebSocket close code: ${code}`);
+    }
     this.closed = { code, reason };
     this.readyState = 3;
     this.emit("close", code ?? 1000, Buffer.from(reason ?? ""));
+  }
+
+  terminate(): void {
+    this.terminated = true;
+    this.readyState = 3;
+    this.emit("close", 1006, Buffer.from(""));
   }
 
   open(): void {
@@ -608,5 +618,78 @@ describe("RemoteBridgeClient", () => {
 
     await vi.waitFor(() => expect(traffic.calls).toBe(1));
     expect(lines.some((l) => l.includes("BRIDGE"))).toBe(true);
+  });
+
+  it("sends heartbeat pings and ignores pong responses without parse errors", async () => {
+    vi.useFakeTimers();
+    try {
+      const state = setup({ pingIntervalMs: 100, pongTimeoutMs: 50 });
+      await state.bridge.start();
+      state.socket.open();
+      const initialize = JSON.parse(state.socket.sent[0]);
+      state.socket.receive(
+        createSuccessResponse(initialize.id, {
+          protocolVersion: BRIDGE_PROTOCOL_VERSION,
+          serverInfo: { name: "linkos", version: "1.0.0" },
+          remoteCatalog: { servers: [] },
+        }),
+      );
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(state.socket.sent.at(-1)).toBe("ping");
+
+      state.socket.emit("message", Buffer.from("pong"));
+      await vi.advanceTimersByTimeAsync(60);
+
+      expect(state.socket.closed).toBeNull();
+      expect(state.socket.sent.filter((msg) => msg.includes("Parse error"))).toHaveLength(0);
+      await state.bridge.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes and schedules reconnect when heartbeat pong times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      const socketFactory: BridgeSocketFactory = vi.fn(() => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      });
+      const state = setup({
+        socketFactory,
+        pingIntervalMs: 100,
+        pongTimeoutMs: 50,
+        reconnectInitialDelayMs: 200,
+      });
+      await state.bridge.start();
+      sockets[0].open();
+      const initialize = JSON.parse(sockets[0].sent[0]);
+      sockets[0].receive(
+        createSuccessResponse(initialize.id, {
+          protocolVersion: BRIDGE_PROTOCOL_VERSION,
+          serverInfo: { name: "linkos", version: "1.0.0" },
+          remoteCatalog: { servers: [] },
+        }),
+      );
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sockets[0].sent.at(-1)).toBe("ping");
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(sockets[0].terminated).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sockets).toHaveLength(2);
+      await state.bridge.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

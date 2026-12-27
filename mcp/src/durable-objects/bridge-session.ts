@@ -55,6 +55,16 @@ export class BridgeSession extends DurableObject<BridgeSessionEnv> {
   private readonly pending = new Map<JsonRpcId, PendingCall>();
   private nextRequestId = 1;
 
+  constructor(ctx: DurableObjectState, env: BridgeSessionEnv) {
+    super(ctx, env);
+    if (
+      typeof this.ctx.setWebSocketAutoResponse === "function" &&
+      typeof WebSocketRequestResponsePair === "function"
+    ) {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    }
+  }
+
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return new Response("WebSocket upgrade required", { status: 426 });
@@ -90,6 +100,17 @@ export class BridgeSession extends DurableObject<BridgeSessionEnv> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        try {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(
+              JSON.stringify(
+                createNotification(BRIDGE_METHODS.cancelled, { requestId: id, reason: "timeout" }),
+              ),
+            );
+          }
+        } catch {
+          // Best-effort cancellation on timeout.
+        }
         reject(new BridgeProtocolError(JSON_RPC_ERROR_CODES.timeout, "Tool call timed out"));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });

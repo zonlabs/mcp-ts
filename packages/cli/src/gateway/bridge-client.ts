@@ -31,6 +31,7 @@ export interface BridgeSocket {
   on(event: "error", listener: (error: Error) => void): this;
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  terminate?(): void;
 }
 
 export type BridgeSocketFactory = (
@@ -55,6 +56,8 @@ export interface RemoteBridgeClientOptions {
   reconnectInitialDelayMs?: number;
   reconnectMaxDelayMs?: number;
   requestTimeoutMs?: number;
+  pingIntervalMs?: number;
+  pongTimeoutMs?: number;
   onRemoteCatalogChanged?: (catalog: CatalogSnapshot) => void;
   onTerminalClose?: (code: number) => void;
   onReplaced?: () => void;
@@ -76,6 +79,8 @@ export class RemoteBridgeClient {
   private closed = true;
   private reconnectDelay: number;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
   private ready = false;
   private readyResolver: (() => void) | null = null;
@@ -191,7 +196,52 @@ export class RemoteBridgeClient {
     if (this.socket !== socket || this.closed) return;
     this.options.onRemoteCatalogChanged?.(initialized.remoteCatalog);
     this.ready = true;
+    this.startHeartbeat(socket);
     this.signalReadyStateChange();
+  }
+
+  private startHeartbeat(socket: BridgeSocket): void {
+    this.stopHeartbeat();
+    const pingIntervalMs = this.options.pingIntervalMs ?? 30_000;
+    const pongTimeoutMs = this.options.pongTimeoutMs ?? 10_000;
+    if (pingIntervalMs <= 0 || pongTimeoutMs <= 0) return;
+
+    this.pingTimer = setInterval(() => {
+      if (this.socket !== socket || this.closed || socket.readyState !== WebSocket.OPEN) {
+        this.stopHeartbeat();
+        return;
+      }
+      if (this.pongTimer) return;
+      try {
+        socket.send("ping");
+      } catch {
+        this.stopHeartbeat();
+        return;
+      }
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = null;
+        if (this.socket !== socket || this.closed) return;
+        serverLog("bridge", "heartbeat pong timed out; reconnecting", this.verbose);
+        if (typeof socket.terminate === "function") {
+          socket.terminate();
+        } else {
+          socket.close(BRIDGE_CLOSE_CODES.normal, "heartbeat timeout");
+        }
+      }, pongTimeoutMs);
+      this.pongTimer.unref?.();
+    }, pingIntervalMs);
+    this.pingTimer.unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
   }
 
   async publishLocalCatalog(): Promise<void> {
@@ -238,6 +288,13 @@ export class RemoteBridgeClient {
 
   private async handleMessage(socket: BridgeSocket, data: unknown): Promise<void> {
     const text = Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
+    if (text === "pong") {
+      if (this.pongTimer) {
+        clearTimeout(this.pongTimer);
+        this.pongTimer = null;
+      }
+      return;
+    }
     let message;
     try {
       message = parseBridgeMessage(text);
@@ -345,6 +402,7 @@ export class RemoteBridgeClient {
       code === BRIDGE_CLOSE_CODES.loggedOut;
     this.socket = null;
     this.ready = false;
+    this.stopHeartbeat();
     if (terminal) this.closed = true;
     this.signalReadyStateChange();
     this.rejectPending(new Error("Bridge connection closed"));
@@ -383,6 +441,7 @@ export class RemoteBridgeClient {
   async stop(): Promise<void> {
     this.closed = true;
     this.ready = false;
+    this.stopHeartbeat();
     this.signalReadyStateChange();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
