@@ -85,4 +85,36 @@ describe("MCP Hono Routes", () => {
       })
     );
   });
+
+  it("also handles authenticated MCP requests at the root path (/)", async () => {
+    let capturedContext: ReturnType<typeof getRequestContext> | undefined;
+    mockMcpHandlerFetch.mockImplementationOnce(async () => {
+      capturedContext = getRequestContext();
+      return new Response("mcp-root-ok", { status: 200 });
+    });
+
+    const response = await worker.fetch(
+      new Request("http://localhost/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer valid-token",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 1 }),
+      }),
+      { LOADER: {} },
+      { waitUntil: vi.fn() } as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("mcp-root-ok");
+    expect(mockMcpHandlerFetch).toHaveBeenCalledWith(expect.any(Request));
+    expect(capturedContext).toEqual(
+      expect.objectContaining({
+        userId: "user-1",
+        scopes: ["openid", "mcp:tools:read"],
+        requestId: expect.any(String),
+      })
+    );
+  });
 });

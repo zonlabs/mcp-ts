@@ -108,7 +108,7 @@ async function createRouterContext(client: McpClient) {
       id: s.serverId,
       name: s.serverName,
       listTools: s.listTools as never,
-      callTool: s.callTool,
+      callTool: s.callToolRaw ?? s.callTool,
     })),
   ];
 

@@ -38,9 +38,10 @@ const {
   mockGetRequestContext: vi.fn(),
 }));
 
-const { mockRuntimeRun, mockCreateCodeModeRuntime } = vi.hoisted(() => ({
+const { mockRuntimeRun, mockCreateCodeModeRuntime, mockBuildLocalToolServers } = vi.hoisted(() => ({
   mockRuntimeRun: vi.fn(),
   mockCreateCodeModeRuntime: vi.fn(),
+  mockBuildLocalToolServers: vi.fn(),
 }));
 
 vi.mock("../../src/db/supabase", () => ({
@@ -101,6 +102,10 @@ vi.mock("../../src/core/codemode-runtime", () => ({
   createWorkflowCodeModeRuntime: mockCreateCodeModeRuntime,
 }));
 
+vi.mock("../../src/core/local-bridge-tools", () => ({
+  buildLocalToolServers: mockBuildLocalToolServers,
+}));
+
 import { registerMcpCoreTools, setMcpServerEra } from "../../src/core/mcp-core-tools";
 
 function makeExtra(userId = "user-abc") {
@@ -132,6 +137,7 @@ describe("mcp-core-tools", () => {
     mockToolRouterCallTool.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
 
     mockRecordMcpToolCallEvent.mockResolvedValue(undefined);
+    mockBuildLocalToolServers.mockResolvedValue([]);
     mockGetRequestContext.mockReturnValue({
       userId: "user-abc",
       requestId: "request-abc",
@@ -493,6 +499,42 @@ describe("mcp-core-tools", () => {
         },
       });
       expect(round2).toEqual({ content: [{ type: "text", text: "deployed" }] });
+    });
+
+    it("uses callToolRaw for local bridge servers in the router so raw CallToolResult is preserved", async () => {
+      const normalizedCall = vi.fn().mockResolvedValue({ content: "size: 123" });
+      const rawCall = vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: "size: 123" }],
+        structuredContent: { content: "size: 123" },
+      });
+      mockBuildLocalToolServers.mockResolvedValue([
+        {
+          serverId: "filesystem",
+          serverName: "filesystem",
+          listTools: async () => ({ tools: [{ name: "get_file_info" }] }),
+          callTool: normalizedCall,
+          callToolRaw: rawCall,
+        },
+      ]);
+
+      const handlers = new Map<string, Function>();
+      const server = {
+        registerTool: (name: string, _config: unknown, handler: Function) =>
+          handlers.set(name, handler),
+      };
+
+      registerMcpCoreTools(server as never);
+      await handlers.get("call_mcp_tool")?.(
+        { toolId: "filesystem::get_file_info", args: { path: "." } },
+        makeExtra()
+      );
+
+      const routerOptions = mockToolRouterConstructor.mock.calls[0]?.[0] as {
+        servers: Array<{ id: string; callTool: Function }>;
+      };
+      const localEntry = routerOptions.servers.find((s) => s.id === "filesystem");
+      expect(localEntry?.callTool).toBe(rawCall);
+      expect(localEntry?.callTool).not.toBe(normalizedCall);
     });
 
     it("omits allowInputRequired on legacy era or when clientCapabilities omits elicitation", async () => {

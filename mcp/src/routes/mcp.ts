@@ -39,9 +39,7 @@ export function createMcpRoutes(
     }
   );
 
-  app.use(authMiddleware);
-
-  app.all("/", async (c: Context<McpRouteEnv>) => {
+  app.all("/", authMiddleware, async (c: Context<McpRouteEnv>) => {
     const requestId = randomUUID();
     const userId = c.get("userId");
     const scopes = c.get("scopes") ?? [];

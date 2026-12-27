@@ -39,6 +39,7 @@ app.route("/internal/webhooks", webhookRoutes);
 
 const mcpRoutes = createMcpRoutes(createMcpServer);
 app.route("/mcp", mcpRoutes);
+app.route("/", mcpRoutes);
 
 export default {
   fetch(request: Request, env: Record<string, unknown>, ctx: unknown) {
