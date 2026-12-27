@@ -95,11 +95,31 @@ If you already use a managed service/platform such as Smithery, Klavis Strata, C
 
 ## 💻 CLI (`@mcp-ts/cli`)
 
-Install globally or run via `npx` (provides both `mcpa` and `mcp-ts` commands):
+https://github.com/user-attachments/assets/fe5aa381-e063-45ce-91a1-238882344330
 
-```bash
-npm install -g @mcp-ts/cli
+Give AI clients like Gemini, Claude, ChatGPT, and Grok access to tools on your local machine through LinkOS:
+
+```text
+AI Client (Gemini / Claude / ChatGPT / Grok)  <-->  LinkOS (mcp.linkos.in)  <-->  mcpa CLI  <-->  Local MCP Servers
 ```
+
+### Getting Started
+
+1. **Connect LinkOS MCP to your AI client** — add `https://mcp.linkos.in/mcp` in Gemini, Claude, ChatGPT, Grok, or any remote MCP-compatible client.
+2. **Install the CLI** (provides both `mcpa` and `mcp-ts` commands):
+   ```bash
+   npm install -g @mcp-ts/cli
+   ```
+3. **Initialize your local MCP config** in the directory you want to work in:
+   ```bash
+   mcpa init
+   ```
+   This creates `.mcpa/mcp.json` preconfigured with the `filesystem` MCP server. You can edit it to add or swap in other local servers (e.g. Windows MCP, Computer MCP, etc.) to give your client more capabilities.
+4. **Start the CLI and sign in**:
+   ```bash
+   mcpa serve
+   ```
+   On first run, it prompts you to sign in with LinkOS and bridges your local MCP servers to the remote LinkOS server — allowing your AI client to use your local computer through LinkOS.
 
 ### Quick Commands
 
