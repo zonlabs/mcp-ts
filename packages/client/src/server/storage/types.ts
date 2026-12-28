@@ -10,7 +10,20 @@ import type {
     ClientOptions,
     DiscoverResult,
     PriorDiscovery,
+    DpopAlg,
 } from "@modelcontextprotocol/client";
+
+export interface StoredDpopKeyPair {
+    privateJwk: JsonWebKey;
+    publicJwk: JsonWebKey;
+    thumbprint: string;
+    alg: DpopAlg;
+}
+
+export interface SessionRuntimeState {
+    /** Per-scope authorization / step-up round counter to prevent infinite OAuth loops. */
+    authorizationRounds?: AuthorizationRounds;
+}
 
 export interface OAuthState {
     nonce: string;
@@ -51,12 +64,11 @@ export type StoredMcpSdkClientOptions = Pick<
 export interface StoredMcpServerOptions {
     clientMetadataUrl?: string;
     skipOfflineAccessConsentPrompt?: boolean;
+    scopes?: string[];
     client?: StoredMcpSdkClientOptions;
     transport?: StoredMcpTransportOptions;
     discoverResult?: DiscoverResult;
     priorDiscovery?: PriorDiscovery;
-    /** Per-scope authorization / step-up round counter to prevent infinite OAuth loops. */
-    authorizationRounds?: AuthorizationRounds;
 }
 
 export interface Session {
@@ -85,6 +97,10 @@ export interface Session {
     status?: SessionStatus;
     /** When false, the session is excluded from agent tool discovery and RPC access. Defaults to true. */
     enabled?: boolean;
+    /** Last connection, discovery, or auth error message (cleared on successful connect). */
+    error?: string | null;
+    /** Internal non-secret runtime state (e.g. authorizationRounds). Never sent to the browser. */
+    runtimeState?: SessionRuntimeState | null;
     clientInformation?: StoredOAuthClientInformation | OAuthClientInformationMixed | null;
     tokens?: StoredOAuthTokens | OAuthTokens | null;
     discoveryState?: OAuthDiscoveryState | null;
@@ -93,6 +109,8 @@ export interface Session {
     codeVerifierNonce?: string | null;
     clientId?: string | null;
     oauthState?: OAuthState | null;
+    /** Encrypted DPoP (RFC 9449 / SEP-1932) signing keypair persisted for serverless durability. */
+    dpop?: StoredDpopKeyPair | null;
     /**
      * Arbitrary caller-supplied key-value pairs stored alongside the session.
      * The library stores this opaquely and never reads or interprets it.
@@ -112,6 +130,7 @@ export interface SessionCredentials {
     codeVerifierNonce?: string | null;
     clientId?: string | null;
     oauthState?: OAuthState | null;
+    dpop?: StoredDpopKeyPair | null;
 }
 
 export type SessionMutationType = 'create' | 'update' | 'delete';

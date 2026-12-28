@@ -8,6 +8,18 @@ import type {
   McpServersUpdateParameters,
 } from '../../shared/types.js';
 
+function isOAuthSession(session: Session): boolean {
+  return Boolean(
+    session.tokens ||
+    session.discoveryState ||
+    session.authUrl ||
+    (session.status === 'auth_required' && !session.error) ||
+    session.serverOptions?.clientMetadataUrl ||
+    session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined ||
+    (session.serverOptions?.scopes && session.serverOptions.scopes.length > 0)
+  );
+}
+
 /**
  * Derives the connection status of an MCP server.
  * Returns a discriminated union following Smithery convention.
@@ -17,24 +29,14 @@ export function deriveStatus(session: Session): McpServerConnectionStatus {
     return { state: 'disconnected' };
   }
 
-  if (session.metadata?.lastError) {
+  if (session.status === 'error' || session.error) {
     return {
       state: 'error',
-      message: session.metadata.lastError,
+      message: session.error || 'Connection failed',
     };
   }
 
-  const isOAuth = Boolean(
-    session.tokens ||
-    session.discoveryState ||
-    session.authUrl ||
-    session.metadata?.oauthConfig ||
-    (session.status === 'auth_required' && !session.metadata?.lastError) ||
-    session.serverOptions?.clientMetadataUrl ||
-    session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
-  );
-
-  if (isOAuth) {
+  if (isOAuthSession(session)) {
     const isConnected = session.status === 'active' && Boolean(session.tokens);
     if (!isConnected) {
       let validAuthUrl: string | undefined;
@@ -72,36 +74,11 @@ export function deriveAuth(session: Session): McpServerAuth {
   }
 
   // 2. OAuth artifacts
-  const isOAuth = Boolean(
-    session.tokens ||
-    session.discoveryState ||
-    session.authUrl ||
-    session.metadata?.oauthConfig ||
-    (session.status === 'auth_required' && !session.metadata?.lastError) ||
-    session.serverOptions?.clientMetadataUrl ||
-    session.serverOptions?.skipOfflineAccessConsentPrompt !== undefined
-  );
-
-  if (isOAuth) {
-    let existingConfig: any = {};
-    if (session.metadata?.oauthConfig) {
-      try {
-        existingConfig = JSON.parse(session.metadata.oauthConfig);
-      } catch {
-        // ignore
-      }
-    }
-
-    const clientMetadataUrl =
-      existingConfig.clientMetadataUrl ||
-      session.serverOptions?.clientMetadataUrl;
-
-    const skipOfflineAccessConsentPrompt =
-      existingConfig.skipOfflineAccessConsentPrompt ??
-      session.serverOptions?.skipOfflineAccessConsentPrompt;
-
+  if (isOAuthSession(session)) {
+    const clientMetadataUrl = session.serverOptions?.clientMetadataUrl;
+    const skipOfflineAccessConsentPrompt = session.serverOptions?.skipOfflineAccessConsentPrompt;
     const scopes =
-      existingConfig.scopes ||
+      session.serverOptions?.scopes ??
       (session.tokens as any)?.scope?.split(' ').filter(Boolean);
 
     const config: NonNullable<Extract<McpServerAuth, { type: 'oauth' }>['config']> = {
@@ -204,27 +181,24 @@ export function toSession(params: McpServersCreateParameters): Session {
   }
 
   let clientId: string | undefined = undefined;
+  let oauthConfig: NonNullable<Extract<McpServersCreateParameters['auth'], { type: 'oauth' }>['config']> | undefined;
 
   if (params.auth?.type === 'oauth') {
-    const oauthConfig = params.auth.config;
-    if (oauthConfig) {
-      const { clientSecret: _omitSecret, ...publicOAuthConfig } = oauthConfig;
-      metadata.oauthConfig = JSON.stringify(publicOAuthConfig);
-      if (oauthConfig.clientId) clientId = oauthConfig.clientId;
-    }
+    oauthConfig = params.auth.config;
+    if (oauthConfig?.clientId) clientId = oauthConfig.clientId;
   }
 
   const now = Date.now();
 
-  const clientMetadataUrl =
-    params.auth?.type === 'oauth' ? params.auth.config?.clientMetadataUrl : undefined;
-  const skipOfflineAccessConsentPrompt =
-    params.auth?.type === 'oauth' ? params.auth.config?.skipOfflineAccessConsentPrompt : undefined;
+  const clientMetadataUrl = oauthConfig?.clientMetadataUrl;
+  const skipOfflineAccessConsentPrompt = oauthConfig?.skipOfflineAccessConsentPrompt;
+  const scopes = oauthConfig?.scopes;
   const serverOptions =
-    clientMetadataUrl !== undefined || skipOfflineAccessConsentPrompt !== undefined
+    clientMetadataUrl !== undefined || skipOfflineAccessConsentPrompt !== undefined || scopes !== undefined
       ? {
           ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
           ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
+          ...(scopes && scopes.length > 0 ? { scopes } : {}),
         }
       : undefined;
 
@@ -270,85 +244,72 @@ export function toSessionPatch(
   if (params.url !== undefined) patch.serverUrl = params.url;
   if (params.enabled !== undefined) patch.enabled = params.enabled;
 
-  const clientMetadataUrl =
-    params.auth?.type === 'oauth' ? params.auth.config?.clientMetadataUrl : undefined;
-  const skipOfflineAccessConsentPrompt =
-    params.auth?.type === 'oauth' ? params.auth.config?.skipOfflineAccessConsentPrompt : undefined;
+  const oauthConfig = params.auth?.type === 'oauth' ? params.auth.config : undefined;
+  const clientMetadataUrl = oauthConfig?.clientMetadataUrl;
+  const skipOfflineAccessConsentPrompt = oauthConfig?.skipOfflineAccessConsentPrompt;
+  const scopes = oauthConfig?.scopes;
 
-  if (clientMetadataUrl !== undefined || skipOfflineAccessConsentPrompt !== undefined) {
+  if (clientMetadataUrl !== undefined || skipOfflineAccessConsentPrompt !== undefined || scopes !== undefined) {
     patch.serverOptions = {
       ...(existingSession.serverOptions || {}),
       ...(clientMetadataUrl !== undefined ? { clientMetadataUrl: clientMetadataUrl || undefined } : {}),
       ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
+      ...(scopes !== undefined ? { scopes: scopes.length > 0 ? scopes : undefined } : {}),
     };
   }
+
+  const clearOAuthServerOptions = () => {
+    const existing = existingSession.serverOptions;
+    if (
+      existing?.clientMetadataUrl !== undefined ||
+      existing?.skipOfflineAccessConsentPrompt !== undefined ||
+      existing?.scopes !== undefined
+    ) {
+      patch.serverOptions = {
+        ...(patch.serverOptions ?? existing ?? {}),
+        clientMetadataUrl: undefined,
+        skipOfflineAccessConsentPrompt: undefined,
+        scopes: undefined,
+      };
+    }
+  };
 
   const metadata = { ...(existingSession.metadata || {}) };
 
   if (params.auth !== undefined) {
-    const headers = { ...(existingSession.headers || {}) };
-    for (const k of Object.keys(headers)) {
-      if (k.toLowerCase() === 'authorization') {
-        delete headers[k];
-      }
-    }
-
     delete metadata.authType;
     if (params.auth.type === 'bearer' && params.auth.token) {
       patch.headers = { Authorization: `Bearer ${params.auth.token.trim()}` };
-      delete metadata.oauthConfig;
       patch.tokens = null;
       patch.discoveryState = null;
       patch.authUrl = null;
-      if (existingSession.serverOptions?.clientMetadataUrl !== undefined || existingSession.serverOptions?.skipOfflineAccessConsentPrompt !== undefined) {
-        patch.serverOptions = {
-          ...(patch.serverOptions ?? existingSession.serverOptions ?? {}),
-          clientMetadataUrl: undefined,
-          skipOfflineAccessConsentPrompt: undefined,
-        };
-      }
+      patch.dpop = null;
+      clearOAuthServerOptions();
     } else if (params.auth.type === 'custom-headers' && params.auth.headers) {
       patch.headers = { ...params.auth.headers };
-      delete metadata.oauthConfig;
       patch.tokens = null;
       patch.discoveryState = null;
       patch.authUrl = null;
-      if (existingSession.serverOptions?.clientMetadataUrl !== undefined || existingSession.serverOptions?.skipOfflineAccessConsentPrompt !== undefined) {
-        patch.serverOptions = {
-          ...(patch.serverOptions ?? existingSession.serverOptions ?? {}),
-          clientMetadataUrl: undefined,
-          skipOfflineAccessConsentPrompt: undefined,
-        };
-      }
+      patch.dpop = null;
+      clearOAuthServerOptions();
     } else if (params.auth.type === 'oauth') {
-      const oauthConfig = params.auth.config;
-      if (oauthConfig) {
-        const { clientSecret: _omitSecret, ...publicOAuthConfig } = oauthConfig;
-        metadata.oauthConfig = JSON.stringify(publicOAuthConfig);
-        if (oauthConfig.clientId) {
-          patch.clientId = oauthConfig.clientId;
-          patch.clientInformation = {
-            client_id: oauthConfig.clientId,
-            ...(oauthConfig.clientSecret ? { client_secret: oauthConfig.clientSecret } : {}),
-          };
-        }
+      if (oauthConfig?.clientId) {
+        patch.clientId = oauthConfig.clientId;
+        patch.clientInformation = {
+          client_id: oauthConfig.clientId,
+          ...(oauthConfig.clientSecret ? { client_secret: oauthConfig.clientSecret } : {}),
+        };
       }
       patch.headers = undefined;
     } else if (params.auth.type === 'none') {
-      delete metadata.oauthConfig;
       patch.headers = undefined;
       patch.tokens = null;
       patch.discoveryState = null;
       patch.authUrl = null;
       patch.clientId = null;
       patch.clientInformation = null;
-      if (existingSession.serverOptions?.clientMetadataUrl !== undefined || existingSession.serverOptions?.skipOfflineAccessConsentPrompt !== undefined) {
-        patch.serverOptions = {
-          ...(patch.serverOptions ?? existingSession.serverOptions ?? {}),
-          clientMetadataUrl: undefined,
-          skipOfflineAccessConsentPrompt: undefined,
-        };
-      }
+      patch.dpop = null;
+      clearOAuthServerOptions();
     }
   }
 

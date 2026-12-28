@@ -98,7 +98,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
     expect((sdkClient as any)._capabilities?.extensions?.['com.example/test-ext']).toEqual({ enabled: true });
   });
 
-  test('ensureSession rebuilds SDK Client with persisted options even when runtime-only client options were passed', async () => {
+  test('initSession rebuilds SDK Client with persisted options even when runtime-only client options were passed', async () => {
     await sessions.create({
       sessionId: 'sess-rebuild-runtime',
       userId: 'user-1',
@@ -139,7 +139,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       },
     });
 
-    await (mcpClient as any).ensureSession();
+    await (mcpClient as any).initSession();
     const sdkClient = mcpClient.getSdkClient();
     expect((sdkClient as any)._listMaxPages).toBe(7);
     expect((sdkClient as any)._capabilities?.extensions).toEqual({
@@ -778,7 +778,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       logger: obsLogger,
     });
 
-    await (mcpClient as any).ensureSession();
+    await (mcpClient as any).initSession();
     // Both SDK Client and StorageOAuthClientProvider receive the same unified SdkLogger
     expect((mcpClient.oauthProvider as StorageOAuthClientProvider).sdkLogger).toBe(obsLogger);
 
@@ -791,7 +791,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       callbackUrl: 'https://app.example.com/callback',
       client: { logger: obsLogger },
     });
-    await (viaClientOpt as any).ensureSession();
+    await (viaClientOpt as any).initSession();
     expect((viaClientOpt.oauthProvider as StorageOAuthClientProvider).sdkLogger).toBe(obsLogger);
 
     // debug/warn calls via createObservabilityLogger emit JSON-safe McpObservabilityEvent items
@@ -830,7 +830,7 @@ test.describe('MCP SDK v2.5.0 protocol & client upgrades', () => {
       logger: topLogger,
       client: { logger: overrideLogger },
     });
-    await (precedenceClient as any).ensureSession();
+    await (precedenceClient as any).initSession();
     expect((precedenceClient.oauthProvider as StorageOAuthClientProvider).sdkLogger).toBe(overrideLogger);
     expect((precedenceClient as any).getResolvedLogger()).toBe(overrideLogger);
   });

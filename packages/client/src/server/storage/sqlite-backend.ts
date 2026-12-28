@@ -142,7 +142,7 @@ export class SqliteStorage implements SessionStore {
 
         const session = normalizeStoredSession(JSON.parse(row.data) as Session);
         if (!options?.includeCredentials) {
-            const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState, ...sessionOnly } = session;
+            const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState, dpop, ...sessionOnly } = session;
             return sessionOnly as Session;
         }
         return session;
@@ -159,12 +159,12 @@ export class SqliteStorage implements SessionStore {
         const session = await this.get(userId, sessionId, { includeCredentials: true });
         if (!session) return null;
 
-        const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState } = session;
+        const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState, dpop } = session;
         return {
             sessionId, userId,
             clientInformation, tokens, discoveryState, codeVerifier,
             codeVerifierChallenge, codeVerifierNonce,
-            clientId, oauthState,
+            clientId, oauthState, dpop,
         };
     }
 
@@ -178,6 +178,7 @@ export class SqliteStorage implements SessionStore {
             codeVerifierNonce: null,
             clientId: null,
             oauthState: null,
+            dpop: null,
         });
     }
 

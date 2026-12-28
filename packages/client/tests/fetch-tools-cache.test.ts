@@ -122,7 +122,7 @@ test.describe('McpClient catalog caches', () => {
 
     // Stub connect internals so we don't actually open a network socket.
     let cacheStateAtConnectStart: unknown[] = ['not-checked'];
-    (client as any).ensureSession = async () => {
+    (client as any).initSession = async () => {
       cacheStateAtConnectStart = [
         (client as any).cachedTools,
         (client as any).cachedPrompts,

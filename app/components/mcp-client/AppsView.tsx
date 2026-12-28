@@ -325,7 +325,7 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
                         </div>
                       ) : connStatus === "FAILED" ? (
                         <div className="flex items-center gap-1.5">
-                          <SimpleTooltip content={stored?.error || stored?.metadata?.lastError || "Connection failed"}>
+                          <SimpleTooltip content={stored?.error || "Connection failed"}>
                             <div className="flex items-center gap-1 text-[11px] font-mono text-destructive border border-destructive/40 px-2 py-0.5 rounded-sm">
                               <AlertCircle className="size-3 shrink-0" />
                               <span>Failed</span>

@@ -91,7 +91,10 @@ export interface AgentsOAuthProvider extends OAuthClientProvider {
     readonly clientMetadataDocument?: (OAuthClientMetadata & { client_id: string }) | undefined;
 }
 
+import { createOrLoadDpopSession } from './dpop-storage.js';
+
 export type DpopProviderOption =
+    | boolean
     | DpopSession
     | (() => DpopSession | undefined | Promise<DpopSession | undefined>);
 
@@ -148,6 +151,8 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
     private _cachedCodeVerifier: string | undefined;
     private _hasCodeVerifier = false;
     private _cachedTokens: OAuthTokens | null | undefined;
+    private _dpopSession: DpopSession | undefined;
+    private _dpopSessionPromise: Promise<DpopSession> | undefined;
     private _retired = false;
     private _hasPendingState = false;
     private _spentState: string | undefined;
@@ -173,7 +178,28 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
         if (options.scopeForRefresh) {
             this.scopeForRefresh = options.scopeForRefresh;
         }
-        if (options.dpop) {
+        if (options.dpop === true) {
+            this.dpop = () => {
+                if (this._dpopSession) return this._dpopSession;
+                if (!this._dpopSessionPromise) {
+                    this._dpopSessionPromise = (async () => {
+                        const creds = await this.getCredentials();
+                        const { session, created } = await createOrLoadDpopSession(creds.dpop);
+                        if (created && !this._retired) {
+                            await this.patchCredentials({ dpop: created });
+                        }
+                        if (!this._retired) {
+                            this._dpopSession = session;
+                        }
+                        return session;
+                    })().catch((err) => {
+                        this._dpopSessionPromise = undefined;
+                        throw err;
+                    });
+                }
+                return this._dpopSessionPromise;
+            };
+        } else if (options.dpop) {
             const dpopOpt = options.dpop;
             this.dpop = typeof dpopOpt === 'function' ? dpopOpt : () => dpopOpt;
         }
@@ -498,6 +524,8 @@ export class StorageOAuthClientProvider implements AgentsOAuthProvider {
             this._cachedTokens = undefined;
             this._cachedClientInformation = undefined;
             this._clientId = undefined;
+            this._dpopSession = undefined;
+            this._dpopSessionPromise = undefined;
             this._hasPendingState = false;
             this._spentState = undefined;
             await this._store.delete(this.userId, this.sessionId);

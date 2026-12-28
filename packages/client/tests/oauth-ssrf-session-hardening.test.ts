@@ -315,7 +315,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
       status: 'auth_required',
-      serverOptions: {
+      runtimeState: {
         authorizationRounds: {
           latest: 'tools',
           byScope: {
@@ -334,6 +334,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
     });
     await provider.redirectToAuthorization(new URL(authUrl));
 
+    const storedLoopSession = await store.get('user_1', 'sess_loop');
     const client = new McpClient({
       userId: 'user_1',
       sessionId: 'sess_loop',
@@ -342,7 +343,8 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       callbackUrl: 'https://app.example.com/callback',
       oauthProvider: provider,
       sessionStore: store,
-      serverOptions: (await store.get('user_1', 'sess_loop'))?.serverOptions ?? undefined,
+      session: storedLoopSession ?? undefined,
+      serverOptions: storedLoopSession?.serverOptions ?? undefined,
     });
 
     // Stub SDK connect to throw SDK UnauthorizedError (simulating 401)
@@ -764,7 +766,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
       status: 'auth_required',
-      serverOptions: {
+      runtimeState: {
         authorizationRounds: {
           latest: 'write',
           byScope: { write: { rounds: 3, completed: true, at: Date.now() } },
@@ -806,7 +808,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
       callbackUrl: 'https://app.example.com/callback',
       createdAt: Date.now(),
       status: 'auth_required',
-      serverOptions: {
+      runtimeState: {
         authorizationRounds: {
           latest: 'read',
           byScope: { read: { rounds: 1, completed: false, at: Date.now() } },
@@ -841,7 +843,7 @@ test.describe('OAuth, SSRF & Session Resumption Hardening', () => {
 
     const surviving = await store.get('user_1', 'sess_finish_fail');
     expect(surviving).not.toBeNull();
-    expect(surviving?.serverOptions?.authorizationRounds?.byScope.read.completed).toBe(true);
+    expect(surviving?.runtimeState?.authorizationRounds?.byScope.read.completed).toBe(true);
 
     // 3. Malformed untrusted RPC inputResponses / requestState / allowInputRequired are rejected cleanly
     const manager = new SSEConnectionManager({ userId: 'user_1' }, () => {});

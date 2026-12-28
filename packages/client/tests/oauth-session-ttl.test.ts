@@ -70,13 +70,13 @@ async function createPendingSession(client: McpClient) {
 }
 
 test.describe('McpClient session expiration lifecycle', () => {
-  const originalEnsureSession = (McpClient.prototype as any).ensureSession;
+  const originalEnsureSession = (McpClient.prototype as any).initSession;
   const originalTryConnect = (McpClient.prototype as any).tryConnect;
   const originalGetTransport = (McpClient.prototype as any).getTransport;
   const originalClientConnect = (Client.prototype as any).connect;
 
   test.afterEach(() => {
-    (McpClient.prototype as any).ensureSession = originalEnsureSession;
+    (McpClient.prototype as any).initSession = originalEnsureSession;
     (McpClient.prototype as any).tryConnect = originalTryConnect;
     (McpClient.prototype as any).getTransport = originalGetTransport;
     (Client.prototype as any).connect = originalClientConnect;
@@ -87,7 +87,7 @@ test.describe('McpClient session expiration lifecycle', () => {
     const mockStorage = new TrackingMemoryStorage();
     _setStorageInstanceForTesting(mockStorage);
 
-    (McpClient.prototype as any).ensureSession = async function () {
+    (McpClient.prototype as any).initSession = async function () {
       (this as any).oauthProvider = { authUrl: '' };
       await createPendingSession(this as McpClient);
     };
@@ -118,7 +118,7 @@ test.describe('McpClient session expiration lifecycle', () => {
     const mockStorage = new TrackingMemoryStorage();
     _setStorageInstanceForTesting(mockStorage);
 
-    (McpClient.prototype as any).ensureSession = async function () {
+    (McpClient.prototype as any).initSession = async function () {
       (this as any).oauthProvider = { authUrl: 'https://auth.example.com' };
       await createPendingSession(this as McpClient);
     };
@@ -149,7 +149,7 @@ test.describe('McpClient session expiration lifecycle', () => {
     const mockStorage = new TrackingMemoryStorage();
     _setStorageInstanceForTesting(mockStorage);
 
-    (McpClient.prototype as any).ensureSession = async function () {
+    (McpClient.prototype as any).initSession = async function () {
       (this as any).oauthProvider = { authUrl: 'https://auth.example.com' };
       await createPendingSession(this as McpClient);
     };
@@ -186,7 +186,7 @@ test.describe('McpClient session expiration lifecycle', () => {
     const mockStorage = new TrackingMemoryStorage();
     _setStorageInstanceForTesting(mockStorage);
 
-    (McpClient.prototype as any).ensureSession = async function () {
+    (McpClient.prototype as any).initSession = async function () {
       (this as any).oauthProvider = { authUrl: 'https://auth.example.com' };
       await createPendingSession(this as McpClient);
     };

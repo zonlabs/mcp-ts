@@ -1,10 +1,10 @@
-import { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError as SDKUnauthorizedError, ProtocolError, SdkHttpError, ListToolsResult, CallToolRequest, CallToolResult, ListPromptsResult, GetPromptRequest, GetPromptResult, ListResourcesResult, ListResourceTemplatesResult, ReadResourceRequest, ReadResourceResult } from "@modelcontextprotocol/client";
-import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, StoredOAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, ClientOptions, ClientExtension, DiscoverResult, PriorDiscovery, ListChangedHandlers, McpSubscription, ProtocolEra, SdkLogger, RequestOptions, CacheableRequestOptions, InputRequiredResult, EmptyResult } from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError as SDKUnauthorizedError, ProtocolError, ListToolsResult, CallToolRequest, CallToolResult, ListPromptsResult, GetPromptRequest, GetPromptResult, ListResourcesResult, ListResourceTemplatesResult, ReadResourceRequest, ReadResourceResult } from "@modelcontextprotocol/client";
+import type { Tool, Prompt, Resource, ResourceTemplateType, Implementation, OAuthTokens, StoredOAuthTokens, OAuthClientProvider, StoredOAuthClientInformation, OAuthClientInformationMixed, DiscoverResult, PriorDiscovery, ListChangedHandlers, McpSubscription, ProtocolEra, SdkLogger, RequestOptions, CacheableRequestOptions, InputRequiredResult, EmptyResult } from "@modelcontextprotocol/client";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import type { Skill, SkillListing, SkillFile, SkillCacheScope, DirectoryResource, SkillsClientOptions } from "@modelcontextprotocol/client/ext/skills";
 import { nanoid } from 'nanoid';
 import { StorageOAuthClientProvider, type AgentsOAuthProvider, type DpopProviderOption } from './storage-oauth-provider.js';
-import { AuthorizationTurns, type TransportFetch } from './authorization-turns.js';
+import { AuthorizationTurns } from './authorization-turns.js';
 import {
   type AuthorizationRounds,
   authorizationExhaustedMessage,
@@ -18,7 +18,6 @@ import {
   DEFAULT_MCP_URL_POLICY,
   type UrlPolicy,
   assertAllowedUrl,
-  fetchWithinUrlPolicy,
   validateUrlPolicy,
 } from './url-policy.js';
 import {
@@ -29,6 +28,20 @@ import {
   type ToolCallContext,
 } from './middleware.js';
 import { isTransportNotImplemented } from './errors.js';
+import {
+  normalizeMcpSdkClientOptions,
+  toStoredMcpSdkClientOptions,
+  mergeMcpSdkClientOptions,
+  type TransportType,
+  type McpSdkClientOptions,
+  type McpServerConfig,
+  type MCPOAuthClientOptions,
+  type McpClientOptions,
+  type McpListType,
+  type McpListChangedEvent,
+} from './client-options.js';
+import { createMcpTransport, isStaleSessionError } from './transport-factory.js';
+import { probePaginatedList } from './capability-catalog.js';
 import { Emitter, type McpConnectionEvent, type McpObservabilityEvent, type McpConnectionState } from '../../shared/events.js';
 import { UnauthorizedError } from '../../shared/errors.js';
 import { sessions } from '../storage/index.js';
@@ -41,272 +54,24 @@ import {
   type SessionInfo,
 } from '../../shared/types.js';
 import { McpManager } from './manager.js';
-import type { Session, SessionStatus, SessionStore, StoredMcpSdkClientOptions, StoredMcpTransportOptions, StoredMcpServerOptions } from '../storage/types.js';
+import type { Session, SessionStatus, SessionStore, StoredMcpServerOptions } from '../storage/types.js';
 import {
   MCP_CLIENT_NAME,
   MCP_CLIENT_VERSION,
 } from '../../shared/constants.js';
-/**
- * Supported MCP transport types
- */
-export type TransportType = 'sse' | 'streamable-http';
 
-export type McpSdkClientOptions = Pick<
-  ClientOptions,
-  | 'capabilities'
-  | 'versionNegotiation'
-  | 'inputRequired'
-  | 'supportedProtocolVersions'
-  | 'enforceStrictCapabilities'
-  | 'listChanged'
-  | 'listMaxPages'
-  | 'responseCacheStore'
-  | 'cachePartition'
-  | 'defaultCacheTtlMs'
-  | 'openTelemetry'
-  | 'logger'
-  | 'extensions'
->;
-
-export function normalizeMcpSdkClientOptions(options?: McpSdkClientOptions): McpSdkClientOptions {
-  return {
-    ...options,
-    versionNegotiation: {
-      mode: 'auto',
-      ...options?.versionNegotiation,
-    },
-  };
-}
-export function toStoredMcpSdkClientOptions(options?: McpSdkClientOptions): StoredMcpSdkClientOptions | undefined {
-  if (!options) return undefined;
-  const stored: StoredMcpSdkClientOptions = {
-    capabilities: options.capabilities,
-    versionNegotiation: options.versionNegotiation,
-    inputRequired: options.inputRequired,
-    supportedProtocolVersions: options.supportedProtocolVersions,
-    enforceStrictCapabilities: options.enforceStrictCapabilities,
-    listMaxPages: options.listMaxPages,
-    cachePartition: options.cachePartition,
-    defaultCacheTtlMs: options.defaultCacheTtlMs,
-    openTelemetry: options.openTelemetry,
-  };
-
-  const entries = Object.entries(stored).filter(([, value]) => value !== undefined);
-  return entries.length > 0 ? (Object.fromEntries(entries) as StoredMcpSdkClientOptions) : undefined;
-}
-
-function mergeClientExtensions(
-  persisted?: readonly ClientExtension[],
-  override?: readonly ClientExtension[],
-): readonly ClientExtension[] | undefined {
-  if (!persisted?.length && !override?.length) return undefined;
-  const byId = new Map<string, ClientExtension>();
-  for (const ext of persisted ?? []) {
-    byId.set(ext.id, ext);
-  }
-  for (const ext of override ?? []) {
-    byId.set(ext.id, ext);
-  }
-  return Array.from(byId.values());
-}
-
-export function mergeMcpSdkClientOptions(
-  persisted?: McpSdkClientOptions | StoredMcpSdkClientOptions | null,
-  override?: McpSdkClientOptions,
-): McpSdkClientOptions | undefined {
-  if (!persisted && !override) return undefined;
-
-  const persistedExtensions = 'extensions' in (persisted ?? {})
-    ? (persisted as McpSdkClientOptions).extensions
-    : undefined;
-  const mergedExtensions = mergeClientExtensions(persistedExtensions, override?.extensions);
-  const installedIds = new Set((mergedExtensions ?? []).map((ext) => ext.id));
-
-  const rawCapabilityExtensions = {
-    ...persisted?.capabilities?.extensions,
-    ...override?.capabilities?.extensions,
-  };
-  // SDK v2.5 throws if an installed ClientExtension id also appears in capabilities.extensions.
-  const filteredCapabilityExtensions = Object.fromEntries(
-    Object.entries(rawCapabilityExtensions).filter(([id]) => !installedIds.has(id))
-  );
-
-  const capabilities = persisted?.capabilities || override?.capabilities
-    ? {
-      ...persisted?.capabilities,
-      ...override?.capabilities,
-    }
-    : undefined;
-
-  if (capabilities) {
-    if (Object.keys(filteredCapabilityExtensions).length > 0) {
-      capabilities.extensions = filteredCapabilityExtensions;
-    } else if ('extensions' in capabilities) {
-      delete capabilities.extensions;
-    }
-  }
-
-  return {
-    ...persisted,
-    ...override,
-    ...(mergedExtensions ? { extensions: mergedExtensions } : {}),
-    versionNegotiation: persisted?.versionNegotiation || override?.versionNegotiation
-      ? {
-        ...persisted?.versionNegotiation,
-        ...override?.versionNegotiation,
-      }
-      : undefined,
-    capabilities,
-  };
-}
-
-/**
- * Single server entry for `new McpClient({ userId, mcpServers: { ... } })`.
- */
-export interface McpServerConfig {
-  url: string;
-  serverId?: string;
-  serverName?: string;
-  callbackUrl?: string;
-  headers?: Record<string, string>;
-  transport?: StoredMcpTransportOptions;
-  metadata?: Record<string, string>;
-}
-
-/**
- * Configuration options for creating an `McpClient` instance.
- */
-export interface MCPOAuthClientOptions {
-  serverUrl?: string;
-  serverName?: string;
-  callbackUrl?: string;
-  onRedirect?: (url: string) => void;
-  userId: string;
-  serverId?: string; /** Optional - loaded from session if not provided */
-  sessionId?: string; /** Required for single-server mode; omit for multi-server mode */
-  transport?: StoredMcpTransportOptions | null;
-  headers?: Record<string, string>;
-  /** OAuth Client Metadata (optional - user application info) */
-  clientName?: string;
-  clientUri?: string;
-  logoUri?: string;
-  policyUri?: string;
-  clientMetadataUrl?: string;
-  /**
-   * Unified MCP SDK logger forwarded to both the SDK `Client` and OAuth provider
-   * (`sdkLogger`). Defaults to SDK `console` output when omitted.
-   */
-  logger?: SdkLogger;
-  /** Omit `prompt=consent` for `offline_access` (e.g., Microsoft Entra ID AADSTS90095). */
-  skipOfflineAccessConsentPrompt?: boolean;
-  /** Opt-in scope hook for refresh-token requests (e.g., Microsoft Entra ID AADSTS90009). */
-  scopeForRefresh?: (tokens: StoredOAuthTokens) => string | undefined | Promise<string | undefined>;
-  /** Opt-in DPoP (RFC 9449 / SEP-1932) session or factory for sender-constrained tokens. */
-  dpop?: DpopProviderOption;
-  clientInformation?: StoredOAuthClientInformation | OAuthClientInformationMixed;
-  /**
-   * Credentials already loaded by the caller (e.g. via get({includeCredentials: true})).
-   * When provided, the StorageOAuthClientProvider uses these cached values to
-   * skip redundant DB reads for tokens() calls during reconnection.
-   */
-  cachedCredentials?: { tokens?: OAuthTokens };
-  /**
-   * Existing persisted session snapshot, when the caller has already loaded
-   * it from storage (e.g. `SSEConnectionManager`, `McpManager`, `McpServersResource`).
-   *
-   * When provided, skips the redundant session-existence lookup in `ensureSession()`
-   * and seeds `_persistedStatus` from `session.status`. Fresh storage reads are still
-   * used on operations that require up-to-date state (e.g. middleware contexts on
-   * `callTool()` / `listTools()`).
-   */
-  session?: Session;
-  /**
-   * Custom session store override. When provided, all storage operations
-   * (get/create/update/delete) use this store instead of the default global.
-   * Used for wrapping with DB observability or other decorators.
-   */
-  sessionStore?: SessionStore;
-  /**
-   * Custom OAuthClientProvider override.
-   */
-  oauthProvider?: OAuthClientProvider;
-  /** MCP SDK v2 client options forwarded to @modelcontextprotocol/client. */
-  client?: McpSdkClientOptions;
-  /** Persisted server options (client, transport, and discovery metadata) loaded from session storage. */
-  serverOptions?: StoredMcpServerOptions | null;
-  /** Persisted server/discover result used for v2 restore optimization. */
-  discoverResult?: DiscoverResult | null;
-  /**
-   * Optional cached era verdict (`modern` or `legacy`) forwarded to `Client.connect({ prior })`.
-   * Note: per the MCP SDK contract, hosts are responsible for expiring persisted `{ kind: 'legacy' }`
-   * verdicts because a stale legacy verdict will not re-probe if the server later upgrades to 2026-07-28.
-   */
-  priorDiscovery?: PriorDiscovery | null;
-  /**
-   * Outbound URL / SSRF policy enforced on the server URL and every redirect hop.
-   * Defaults to {@link DEFAULT_MCP_URL_POLICY} (blocks private/internal/metadata hosts, allows loopback).
-   * Pass a custom {@link UrlPolicy} (e.g. `{ allowPrivateHosts: true }`) or `false` to disable.
-   */
-  urlPolicy?: UrlPolicy | false;
-  /**
-   * Composable hook-based middlewares applied to `McpClient` operations
-   * (`onCallTool`, `onListTools`).
-   */
-  middlewares?: readonly McpMiddleware[];
-  /**
-   * Maximum completed OAuth / step-up authorization rounds allowed per scope set within
-   * the sliding window before failing to break infinite auth loops.
-   * @default 3
-   */
-  maxAuthorizationRounds?: number;
-  /**
-   * When `true`, clears any persisted `authorizationRounds` budget for this client
-   * (used on explicit user reconnect while preserving `serverOptions` as the diff baseline).
-   */
-  resetAuthorizationRounds?: boolean;
-  /**
-   * Arbitrary caller-supplied key-value pairs stored alongside the session.
-   * The library stores this opaquely and never reads or interprets it.
-   * Use it to attach your own reference IDs (e.g. a catalog server ID, tenant ID, etc.).
-   */
-  metadata?: Record<string, string>;
-
-  // -------------------------------------------------------------------------
-  // Multi-server mode options
-  // -------------------------------------------------------------------------
-
-  /**
-   * Optional multi-server config map (same shape as Claude Desktop / Cursor).
-   * When provided, `McpClient` connects to each configured server and aggregates
-   * tools/calls across them.
-   */
-  mcpServers?: Record<string, McpServerConfig>;
-  /** Connection timeout in ms for multi-server mode. */
-  timeout?: number;
-  /** Maximum retry attempts for multi-server mode. */
-  maxRetries?: number;
-  /** Delay between retries in ms for multi-server mode. */
-  retryDelay?: number;
-  /** Called when a managed session connects in multi-server mode. */
-  onSessionConnected?: (sessionId: string, client: McpClient) => void;
-  /** Called when a managed session is evicted in multi-server mode. */
-  onSessionEvicted?: (sessionId: string) => void;
-  /** Called when a managed session fails in multi-server mode. */
-  onSessionFailed?: (sessionId: string, error: unknown) => void;
-  /** Called when a managed session emits a list_changed event in multi-server mode. */
-  onListChanged?: (sessionId: string, event: McpListChangedEvent) => void;
-  /** Called for observability events (DB reads/writes, lifecycle, errors) in multi-server mode. */
-  onObservabilityEvent?: (event: McpObservabilityEvent) => void;
-}
-
-export type McpClientOptions = MCPOAuthClientOptions;
-
-export type McpListType = 'tools' | 'prompts' | 'resources';
-
-export interface McpListChangedEvent {
-  listType: McpListType;
-  error: Error | null;
-}
+export {
+  normalizeMcpSdkClientOptions,
+  toStoredMcpSdkClientOptions,
+  mergeMcpSdkClientOptions,
+  type TransportType,
+  type McpSdkClientOptions,
+  type McpServerConfig,
+  type MCPOAuthClientOptions,
+  type McpClientOptions,
+  type McpListType,
+  type McpListChangedEvent,
+} from './client-options.js';
 
 /**
  * MCP client with OAuth 2.1 (PKCE & DCR) lifecycle support.
@@ -386,7 +151,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
     this._transportSessionId = options.transport?.sessionId ?? options.serverOptions?.transport?.sessionId;
     this._authorizationRounds = options.resetAuthorizationRounds
       ? undefined
-      : parseAuthorizationRounds(options.serverOptions?.authorizationRounds);
+      : parseAuthorizationRounds(options.session?.runtimeState?.authorizationRounds);
     this._store = options.sessionStore ?? sessions;
     if (options.oauthProvider) {
       this.oauthProvider = options.oauthProvider;
@@ -530,13 +295,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
   }
 
   private isStaleSessionError(error: unknown, requireActiveSession = false): boolean {
-    if (error instanceof Error && error.message.includes('MCP_SESSION_EXPIRED')) {
-      return true;
-    }
-    if (error instanceof SdkHttpError && error.status === 404) {
-      return !requireActiveSession || this.isResumedStreamableHttpSession();
-    }
-    return false;
+    return isStaleSessionError(error, !requireActiveSession || this.isResumedStreamableHttpSession());
   }
 
   private clearPersistedTransportSession(): void {
@@ -614,8 +373,14 @@ export class McpClient implements BaseClient, BaseClientProvider {
       ...(priorDiscovery !== undefined ? { priorDiscovery } : {}),
       clientMetadataUrl: this.config.clientMetadataUrl ?? this.config.serverOptions?.clientMetadataUrl ?? undefined,
       ...(skipOfflineAccessConsentPrompt !== undefined ? { skipOfflineAccessConsentPrompt } : {}),
-      ...(this._authorizationRounds !== undefined ? { authorizationRounds: this._authorizationRounds } : {}),
+      ...(this.config.serverOptions?.scopes !== undefined ? { scopes: this.config.serverOptions.scopes } : {}),
     };
+  }
+
+  private getStoredRuntimeState(): Session['runtimeState'] {
+    return this._authorizationRounds !== undefined
+      ? { authorizationRounds: this._authorizationRounds }
+      : null;
   }
   private getConnectOptions(): { prior: PriorDiscovery } | undefined {
     // Explicit caller-supplied options take precedence over persisted serverOptions.
@@ -658,7 +423,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
     await subscription?.close().catch(() => { });
   }
 
-  /** Shared session-shaped data for ensureSession and saveSession */
+  /** Shared session-shaped data for initSession and saveSession */
   private get storageSession() {
     return {
       sessionId: this.config.sessionId,
@@ -769,101 +534,20 @@ export class McpClient implements BaseClient, BaseClientProvider {
    * @private
    */
   private getTransport(type: TransportType): StreamableHTTPClientTransport | SSEClientTransport {
-    if (!this.config.serverUrl) {
-      throw new Error('Server URL is required to create transport');
-    }
-
-    const urlPolicy = this.getEffectiveUrlPolicy();
-    const baseUrl = urlPolicy
-      ? assertAllowedUrl(this.config.serverUrl, urlPolicy)
-      : new URL(this.config.serverUrl);
-
-    const hasAuthorizationHeader = Object.keys(this.config.headers || {})
-      .some((key) => key.toLowerCase() === 'authorization');
-    const redirectPolicy =
-      this.config.transport?.redirectPolicy ?? this.config.serverOptions?.transport?.redirectPolicy;
-    const onInsufficientScope =
-      this.config.transport?.onInsufficientScope ?? this.config.serverOptions?.transport?.onInsufficientScope;
-    const maxStepUpRetries =
-      this.config.transport?.maxStepUpRetries ?? this.config.serverOptions?.transport?.maxStepUpRetries;
-    const protocolVersion =
-      this._negotiatedProtocolVersion ??
-      this.config.transport?.protocolVersion ??
-      this.config.serverOptions?.transport?.protocolVersion;
-    const discoverResult =
-      this._discoverResult ??
-      this.config.discoverResult ??
-      this.config.serverOptions?.discoverResult;
-    const rawSessionId =
-      this._transportSessionId ??
-      this.config.transport?.sessionId ??
-      this.config.serverOptions?.transport?.sessionId;
-    const explicitLegacySessionId = Boolean(this.config.transport?.sessionId);
-    const resumedSessionId =
-      type === 'streamable-http' &&
-      rawSessionId &&
-      protocolVersion &&
-      (discoverResult !== undefined || (protocolVersion !== '2026-07-28' && explicitLegacySessionId))
-        ? rawSessionId
-        : undefined;
-
-    /**
-     * Custom fetch implementation to handle connection timeouts and stale session detection,
-     * layered with hop-by-hop SSRF URL policy and concurrent 401 token tracking.
-     */
-    const timedFetch: TransportFetch = async (url: string | URL, init?: RequestInit) => {
-      const timeout = 30000;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), timeout);
-      const signal = init?.signal
-        ? // @ts-ignore: AbortSignal.any is available in Node 20+
-          (AbortSignal.any ? AbortSignal.any([init.signal, controller.signal]) : controller.signal)
-        : controller.signal;
-
-      try {
-        const response = await fetch(url, { ...init, signal });
-
-        const hasSessionHeader = init?.headers && new Headers(init.headers as HeadersInit).has('mcp-session-id');
-
-        if (response.status === 404 && hasSessionHeader) {
-          throw new Error("MCP_SESSION_EXPIRED: Downstream session was not found on the server.");
-        }
-
-        return response;
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    };
-
-    const policyFetch: TransportFetch = urlPolicy
-      ? fetchWithinUrlPolicy(timedFetch, urlPolicy)
-      : timedFetch;
-
-    const useOAuthTurns = !hasAuthorizationHeader && Boolean(this.oauthProvider);
-    const transportFetch: TransportFetch = useOAuthTurns
-      ? this._authorizationTurns.wrapFetch(policyFetch)
-      : policyFetch;
-
-    const transportOptions: Record<string, any> = {
-      ...(useOAuthTurns && { authProvider: this.oauthProvider }),
-      ...(this.config.headers && { requestInit: { headers: this.config.headers } }),
-      ...(redirectPolicy !== undefined && { redirectPolicy }),
-      ...(type === 'streamable-http' && resumedSessionId !== undefined && { sessionId: resumedSessionId }),
-      ...(type === 'streamable-http' && resumedSessionId !== undefined && protocolVersion !== undefined && { protocolVersion }),
-      ...(type === 'streamable-http' && onInsufficientScope !== undefined && { onInsufficientScope }),
-      ...(type === 'streamable-http' && maxStepUpRetries !== undefined && { maxStepUpRetries }),
-      fetch: transportFetch,
-    };
-
-    const transport = type === 'sse'
-      ? new SSEClientTransport(baseUrl, transportOptions)
-      : new StreamableHTTPClientTransport(baseUrl, transportOptions);
-
-    if (useOAuthTurns && this.oauthProvider) {
-      this._authorizationTurns.wrapTransport(transport, this.oauthProvider, this.getResolvedLogger());
-    }
-
-    return transport;
+    return createMcpTransport({
+      type,
+      serverUrl: this.config.serverUrl,
+      headers: this.config.headers,
+      urlPolicy: this.getEffectiveUrlPolicy(),
+      transport: this.config.transport,
+      serverOptions: this.config.serverOptions,
+      negotiatedProtocolVersion: this._negotiatedProtocolVersion,
+      discoverResult: this._discoverResult ?? this.config.discoverResult,
+      transportSessionId: this._transportSessionId,
+      oauthProvider: this.oauthProvider,
+      authorizationTurns: this._authorizationTurns,
+      logger: this.getResolvedLogger(),
+    });
   }
 
   /**
@@ -871,7 +555,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
    * Rebuilds the SDK Client when persisted serverOptions.client values are loaded during restoration.
    * @private
    */
-  private async ensureSession(): Promise<void> {
+  private async initSession(): Promise<void> {
     if (this.oauthProvider) return;
 
     this.emitStateChange('INITIALIZING');
@@ -897,7 +581,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
         this.config.skipOfflineAccessConsentPrompt ?? storedOptions?.skipOfflineAccessConsentPrompt;
       this._transportSessionId = this._transportSessionId ?? storedOptions?.transport?.sessionId;
       if (!this.config.resetAuthorizationRounds) {
-        this._authorizationRounds = this._authorizationRounds ?? parseAuthorizationRounds(storedOptions?.authorizationRounds);
+        this._authorizationRounds = this._authorizationRounds ?? parseAuthorizationRounds(existingSession.runtimeState?.authorizationRounds);
       }
       this.config.client = mergeMcpSdkClientOptions(storedOptions?.client, this.config.client);
       if (storedOptions?.client && !this.client.transport) {
@@ -1015,8 +699,13 @@ export class McpClient implements BaseClient, BaseClientProvider {
         status: 'auth_required',
       });
       this._persistedStatus = 'auth_required';
-    } else if (!this._persistedStatus && existingSession.status) {
-      this._persistedStatus = existingSession.status;
+    } else {
+      if (!this._persistedStatus && existingSession.status) {
+        this._persistedStatus = existingSession.status;
+      }
+      if (!this.config.resetAuthorizationRounds && !this._authorizationRounds) {
+        this._authorizationRounds = parseAuthorizationRounds(existingSession.runtimeState?.authorizationRounds);
+      }
     }
 
     if (this.config.clientInformation?.client_id && this.oauthProvider?.saveClientInformation) {
@@ -1038,17 +727,14 @@ export class McpClient implements BaseClient, BaseClientProvider {
     }
 
     const storedOptions = this.getStoredServerOptions();
-    const shouldClearLastError =
+    const storedRuntimeState = this.getStoredRuntimeState();
+    const shouldClearError =
       status === 'active' &&
-      (this._persistedStatus === 'error' ||
-        Boolean(this.config.metadata?.lastError) ||
-        Boolean(this.config.session?.metadata?.lastError));
-    const sessionMetadata = shouldClearLastError
-      ? { ...(this.config.metadata ?? this.config.session?.metadata ?? {}), lastError: '' }
-      : this.config.metadata;
+      (this._persistedStatus === 'error' || Boolean(this.config.session?.error));
     if (this.config.session) {
-      if (status === 'active' && this._persistedStatus === 'active' && !shouldClearLastError) {
+      if (status === 'active' && this._persistedStatus === 'active' && !shouldClearError) {
         const currentOptions = this.config.serverOptions;
+        const currentRuntimeState = this.config.session.runtimeState;
         const unchanged =
           currentOptions &&
           storedOptions.transport?.type === currentOptions.transport?.type &&
@@ -1059,23 +745,26 @@ export class McpClient implements BaseClient, BaseClientProvider {
           storedOptions.transport?.maxStepUpRetries === currentOptions.transport?.maxStepUpRetries &&
           storedOptions.clientMetadataUrl === currentOptions.clientMetadataUrl &&
           storedOptions.skipOfflineAccessConsentPrompt === currentOptions.skipOfflineAccessConsentPrompt &&
+          JSON.stringify(storedOptions.scopes ?? null) === JSON.stringify(currentOptions.scopes ?? null) &&
           JSON.stringify(storedOptions.client ?? null) === JSON.stringify(currentOptions.client ?? null) &&
           JSON.stringify(storedOptions.discoverResult ?? null) === JSON.stringify(currentOptions.discoverResult ?? null) &&
           JSON.stringify(storedOptions.priorDiscovery ?? null) === JSON.stringify(currentOptions.priorDiscovery ?? null) &&
-          JSON.stringify(storedOptions.authorizationRounds ?? null) === JSON.stringify(currentOptions.authorizationRounds ?? null);
+          JSON.stringify(storedRuntimeState ?? null) === JSON.stringify(currentRuntimeState ?? null);
         if (unchanged) {
           return;
         }
       }
       await this._store.update(this.config.userId, this.config.sessionId, {
         ...this.storageSession,
-        ...(sessionMetadata !== undefined ? { metadata: sessionMetadata } : {}),
         serverOptions: storedOptions,
+        runtimeState: storedRuntimeState,
+        ...(status === 'active' ? { error: null } : {}),
         status,
       });
       this.config.serverOptions = storedOptions;
-      if (shouldClearLastError) {
-        this.config.metadata = sessionMetadata;
+      this.config.session.runtimeState = storedRuntimeState;
+      if (status === 'active') {
+        this.config.session.error = null;
       }
       this._persistedStatus = status;
       return;
@@ -1085,22 +774,21 @@ export class McpClient implements BaseClient, BaseClientProvider {
     if (!existing) {
       await this._store.create({
         ...this.storageSession,
-        ...(sessionMetadata !== undefined ? { metadata: sessionMetadata } : {}),
         serverOptions: storedOptions,
+        runtimeState: storedRuntimeState,
+        ...(status === 'active' ? { error: null } : {}),
         status,
       });
     } else {
       await this._store.update(this.config.userId, this.config.sessionId, {
         ...this.storageSession,
-        ...(sessionMetadata !== undefined ? { metadata: sessionMetadata } : {}),
         serverOptions: storedOptions,
+        runtimeState: storedRuntimeState,
+        ...(status === 'active' ? { error: null } : {}),
         status,
       });
     }
     this.config.serverOptions = storedOptions;
-    if (shouldClearLastError) {
-      this.config.metadata = sessionMetadata;
-    }
     this._persistedStatus = status;
   }
 
@@ -1125,19 +813,17 @@ export class McpClient implements BaseClient, BaseClientProvider {
     try {
       const existingSession = await this._store.get(this.config.userId, this.config.sessionId);
       if (existingSession && (existingSession.status === 'active' || existingSession.status === 'error')) {
-        if (existingSession.status === 'error' && existingSession.metadata?.lastError === errorMessage) {
+        if (existingSession.status === 'error' && existingSession.error === errorMessage) {
           this._persistedStatus = 'error';
           return;
         }
-        const nextMetadata = {
-          ...(existingSession.metadata ?? {}),
-          lastError: errorMessage,
-        };
         await this._store.update(this.config.userId, this.config.sessionId, {
           status: 'error',
-          metadata: nextMetadata,
+          error: errorMessage,
         });
-        this.config.metadata = nextMetadata;
+        if (this.config.session) {
+          this.config.session.error = errorMessage;
+        }
         this._persistedStatus = 'error';
       } else if (deleteTransient) {
         await this._store.delete(this.config.userId, this.config.sessionId);
@@ -1246,7 +932,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
       }
     }
 
-    await this.ensureSession();
+    await this.initSession();
 
     if (!this.oauthProvider) {
       const error = 'OAuth provider not initialized';
@@ -1381,7 +1067,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
       this.emitError(errorMessage, 'connection');
       this.emitStateChange('FAILED');
 
-      // Preserve existing active/errored sessions (marking them as `error` with lastError)
+      // Preserve existing active/errored sessions (marking them as `error` with error message)
       // while removing transient pending sessions that failed before becoming restorable.
       await this.persistConnectionFailure(errorMessage, true);
 
@@ -1402,7 +1088,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
     this.emitStateChange('AUTHENTICATING');
     this.emitProgress('Exchanging authorization code for tokens...');
 
-    await this.ensureSession();
+    await this.initSession();
 
     if (!this.oauthProvider) {
       const error = 'OAuth provider not initialized';
@@ -1513,26 +1199,13 @@ export class McpClient implements BaseClient, BaseClientProvider {
     extract: (page: TResult) => TItem[],
     empty: TResult,
   ): Promise<TItem[]> {
-    const maxPages = this.config.client?.listMaxPages ?? 64;
-    const seenCursors = new Set<string>();
-    const items: TItem[] = [];
-    let cursor: string | undefined;
-    let pages = 0;
-
-    do {
-      pages += 1;
-      if (maxPages > 0 && pages > maxPages) break;
-      const params = cursor !== undefined ? { cursor } : {};
-      const page = await (
-        this.client!.request({ method, params } as any) as Promise<TResult>
-      ).catch(this._capabilityErrorHandler<TResult>(empty, method));
-      items.push(...extract(page));
-      if (!page.nextCursor || seenCursors.has(page.nextCursor)) break;
-      seenCursors.add(page.nextCursor);
-      cursor = page.nextCursor;
-    } while (cursor);
-
-    return items;
+    return probePaginatedList(
+      this.client!,
+      method,
+      extract,
+      this._capabilityErrorHandler<TResult>(empty, method),
+      this.config.client?.listMaxPages ?? 64,
+    );
   }
 
   async fetchTools(): Promise<Tool[]> {
@@ -2030,7 +1703,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
       }
       // Preserve _authorizationRounds during automatic 404 session recovery
       // (only explicit user reconnect() resets authorization round budgets).
-      await this.ensureSession();
+      await this.initSession();
       if (!this.oauthProvider) throw new Error('OAuth provider not initialized');
       await this.connect();
     })();
@@ -2062,7 +1735,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
    */
   async reconnect(): Promise<void> {
     this._authorizationRounds = undefined;
-    await this.ensureSession();
+    await this.initSession();
     if (!this.oauthProvider) throw new Error('OAuth provider not initialized');
     await this.connect();
   }
@@ -2075,7 +1748,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
     this._authorizationRounds = undefined;
     this.clearPersistedTransportSession();
     try {
-      await this.ensureSession();
+      await this.initSession();
     } catch (error) {
       this._onObservabilityEvent.fire({
         type: 'mcp:client:error',

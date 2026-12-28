@@ -316,10 +316,7 @@ export class McpServersResource {
           session.status = 'auth_required';
         } else {
           session.status = 'active';
-          if (session.metadata?.lastError) {
-            const { lastError, ...restMeta } = session.metadata;
-            session.metadata = Object.keys(restMeta).length > 0 ? restMeta : undefined;
-          }
+          session.error = null;
         }
       } catch (err: any) {
         providerAuthUrl = (mcpClient.oauthProvider as any)?.authUrl;
@@ -333,10 +330,7 @@ export class McpServersResource {
             err?.status === 401 ||
             err?.status === 403;
 
-          session.metadata = {
-            ...(session.metadata || {}),
-            lastError: err?.message || (isAuthError ? 'Authentication required for MCP server' : 'Server unreachable'),
-          };
+          session.error = err?.message || (isAuthError ? 'Authentication required for MCP server' : 'Server unreachable');
           session.status = isAuthError ? 'auth_required' : 'error';
         }
       } finally {
@@ -356,6 +350,7 @@ export class McpServersResource {
     if (existing) {
       await this.storage.update(session.userId, session.sessionId, {
         status: session.status,
+        error: session.error ?? null,
         enabled: session.enabled,
         ...(session.metadata !== undefined ? { metadata: session.metadata } : {}),
         ...(resolvedAuthUrl ? { authUrl: resolvedAuthUrl } : {}),

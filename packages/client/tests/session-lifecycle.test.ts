@@ -32,7 +32,7 @@ test.describe('Session Lifecycle Management', () => {
         });
 
         // Mock internal methods to simulate success
-        (client as any).ensureSession = async () => { 
+        (client as any).initSession = async () => { 
             (client as any).oauthProvider = { 
                 tokens: async () => ({ access_token: 'valid' })
             };
@@ -80,7 +80,7 @@ test.describe('Session Lifecycle Management', () => {
         });
 
         // Mock to throw generic error
-        (client as any).ensureSession = async function() {
+        (client as any).initSession = async function() {
             this.oauthProvider = { 
                 tokens: async () => ({ access_token: 'valid' })
             };
@@ -115,7 +115,7 @@ test.describe('Session Lifecycle Management', () => {
             status: 'active',
         });
 
-        (client as any).ensureSession = async function() {
+        (client as any).initSession = async function() {
             this.oauthProvider = {
                 tokens: async () => ({ access_token: 'valid' })
             };
@@ -135,10 +135,10 @@ test.describe('Session Lifecycle Management', () => {
         const session = await mockStorage.get(userId, sessionId);
         expect(session?.status).toBe('error');
         expect(session?.expiresAt).toBeNull();
-        expect(session?.metadata?.lastError).toBe('ECONNREFUSED');
+        expect(session?.error).toBe('ECONNREFUSED');
     });
 
-    test('Scenario 2c: Reconnecting an errored session promotes it back to active and clears lastError', async () => {
+    test('Scenario 2c: Reconnecting an errored session promotes it back to active and clears error', async () => {
         await mockStorage.create({
             sessionId,
             userId,
@@ -148,7 +148,8 @@ test.describe('Session Lifecycle Management', () => {
             serverOptions: { transport: { type: 'streamable-http' } },
             createdAt: Date.now(),
             status: 'error',
-            metadata: { lastError: 'ECONNREFUSED', catalogServerId: 'cat-1' },
+            error: 'ECONNREFUSED',
+            metadata: { catalogServerId: 'cat-1' },
         });
 
         const existing = await mockStorage.get(userId, sessionId);
@@ -162,7 +163,7 @@ test.describe('Session Lifecycle Management', () => {
             metadata: existing?.metadata,
         });
 
-        (client as any).ensureSession = async function() {
+        (client as any).initSession = async function() {
             this.oauthProvider = {
                 tokens: async () => ({ access_token: 'valid' })
             };
@@ -174,7 +175,7 @@ test.describe('Session Lifecycle Management', () => {
         const session = await mockStorage.get(userId, sessionId);
         expect(session?.status).toBe('active');
         expect(session?.expiresAt).toBeNull();
-        expect(session?.metadata?.lastError).toBe('');
+        expect(session?.error).toBeNull();
         expect(session?.metadata?.catalogServerId).toBe('cat-1');
     });
 
@@ -188,7 +189,7 @@ test.describe('Session Lifecycle Management', () => {
         });
 
         // Mock to throw Unauthorized without an auth URL
-        (client as any).ensureSession = async function() {
+        (client as any).initSession = async function() {
             this.oauthProvider = { 
                 tokens: async () => null, 
                 authUrl: '' 
@@ -213,7 +214,7 @@ test.describe('Session Lifecycle Management', () => {
         });
 
         // Mock to throw Unauthorized WITH an auth URL
-        (client as any).ensureSession = async function() {
+        (client as any).initSession = async function() {
             this.oauthProvider = { 
                 tokens: async () => null,
                 authUrl: 'http://auth.url'

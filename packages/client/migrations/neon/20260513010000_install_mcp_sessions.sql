@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS public.mcp_sessions (
     headers JSONB,
     auth_url TEXT,
     enabled BOOLEAN DEFAULT true,
+    error TEXT,
+    runtime_state JSONB,
     -- Runtime OAuth credentials (stored in-session, no separate credentials table)
     client_information JSONB,
     tokens JSONB,
@@ -25,6 +27,7 @@ CREATE TABLE IF NOT EXISTS public.mcp_sessions (
     code_verifier TEXT,
     client_id TEXT,
     oauth_state JSONB,
+    dpop JSONB,
     metadata JSONB,               -- Caller-supplied key-value pairs, stored opaquely
     CONSTRAINT mcp_sessions_user_session_unique
         UNIQUE (user_id, session_id)

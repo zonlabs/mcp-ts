@@ -435,6 +435,7 @@ export interface SessionInfo {
   serverOptions?: {
     clientMetadataUrl?: string;
     skipOfflineAccessConsentPrompt?: boolean;
+    scopes?: string[];
     client?: unknown;
     transport?: { type?: TransportType; protocolVersion?: string; redirectPolicy?: 'same-origin' | 'follow' };
     discoverResult?: DiscoverResult;
@@ -447,6 +448,7 @@ export interface SessionInfo {
    * `pending` means auth is in progress and should be resumed explicitly by user action.
    */
   status?: SessionStatus;
+  error?: string | null;
   enabled?: boolean;
   protocolEra?: ProtocolEra | null;
   protocolVersion?: string | null;

@@ -496,7 +496,7 @@ export function useMcp(options: UseMcpOptions): McpClient {
               serverUrl: s.serverUrl,
               transport: s.transport,
               state: getInitialConnectionState(s.status),
-              error: s.status === 'error' ? (s.metadata?.lastError || 'Connection failed') : undefined,
+              error: s.status === 'error' ? (s.error || 'Connection failed') : undefined,
               createdAt: new Date(s.createdAt ?? Date.now()),
               updatedAt: new Date(s.updatedAt ?? s.createdAt ?? Date.now()),
               enabled: s.enabled,

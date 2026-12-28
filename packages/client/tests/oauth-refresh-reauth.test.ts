@@ -6,12 +6,12 @@ import { UnauthorizedError } from '../src/shared/errors';
 
 test.describe('McpClient refresh-token reauthorization', () => {
   const originalInitialize = (McpClient.prototype as any).initialize;
-  const originalEnsureSession = (McpClient.prototype as any).ensureSession;
+  const originalEnsureSession = (McpClient.prototype as any).initSession;
   const originalTryConnect = (McpClient.prototype as any).tryConnect;
 
   test.afterEach(() => {
     (McpClient.prototype as any).initialize = originalInitialize;
-    (McpClient.prototype as any).ensureSession = originalEnsureSession;
+    (McpClient.prototype as any).initSession = originalEnsureSession;
     (McpClient.prototype as any).tryConnect = originalTryConnect;
     _setStorageInstanceForTesting(null);
   });
@@ -49,7 +49,7 @@ test.describe('McpClient refresh-token reauthorization', () => {
 
     const events: any[] = [];
 
-    (McpClient.prototype as any).ensureSession = async function () {
+    (McpClient.prototype as any).initSession = async function () {
       (this as any).oauthProvider = {
         authUrl: 'https://auth.example.com/authorize?state=session-2',
       };

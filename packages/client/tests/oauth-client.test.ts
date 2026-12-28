@@ -144,7 +144,7 @@ test.describe('McpClient', () => {
     });
 
 
-    test.describe('ensureSession', () => {
+    test.describe('initSession', () => {
         test('creates oauthProvider when missing', async () => {
             _setStorageInstanceForTesting(new MemoryStorageBackend());
 
@@ -157,7 +157,7 @@ test.describe('McpClient', () => {
             });
 
             expect((client as any).oauthProvider).toBeNull();
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             expect((client as any).oauthProvider).toBeTruthy();
         });
 
@@ -190,7 +190,7 @@ test.describe('McpClient', () => {
             });
 
             expect((client as any).client._versionNegotiation).toEqual({ mode: 'auto' });
-            await (client as any).ensureSession();
+            await (client as any).initSession();
 
             expect((client as any).client._versionNegotiation).toEqual({ mode: 'legacy' });
             expect((client as any).client._capabilities).toEqual({
@@ -218,7 +218,7 @@ test.describe('McpClient', () => {
                 sessionStore: storage,
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
 
             expect((client as any).getConfiguredTransportType()).toBe('streamable-http');
         });
@@ -233,9 +233,9 @@ test.describe('McpClient', () => {
                 callbackUrl: 'https://app.local/auth/callback',
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             const provider = (client as any).oauthProvider;
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             expect((client as any).oauthProvider).toBe(provider);
         });
 
@@ -247,7 +247,7 @@ test.describe('McpClient', () => {
                 sessionId: 'nonexistent-session',
             });
 
-            await expect((client as any).ensureSession()).rejects.toThrow('Session not found');
+            await expect((client as any).initSession()).rejects.toThrow('Session not found');
         });
     });
 
@@ -268,7 +268,7 @@ test.describe('McpClient', () => {
                 },
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             const provider = (client as any).oauthProvider;
 
             expect(provider).toBeTruthy();
@@ -293,7 +293,7 @@ test.describe('McpClient', () => {
                 oauthProvider: customProvider,
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             expect(client.oauthProvider).toBe(customProvider);
         });
 
@@ -313,7 +313,7 @@ test.describe('McpClient', () => {
                 },
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             const provider = client.oauthProvider as any;
             expect(provider).toBeTruthy();
             const info = await provider.clientInformation();
@@ -336,7 +336,7 @@ test.describe('McpClient', () => {
                 clientMetadataUrl,
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             expect((client.oauthProvider as any).clientMetadataUrl).toBe(clientMetadataUrl);
         });
 
@@ -353,7 +353,7 @@ test.describe('McpClient', () => {
             };
 
             const client = new McpClient(options);
-            await (client as any).ensureSession();
+            await (client as any).initSession();
 
             const stored = await sessions.get(options.userId, options.sessionId);
             expect(stored?.serverOptions?.clientMetadataUrl).toBe(clientMetadataUrl);
@@ -367,7 +367,7 @@ test.describe('McpClient', () => {
                 serverOptions: stored?.serverOptions,
                 sessionStore: (client as any)._store,
             });
-            await (restored as any).ensureSession();
+            await (restored as any).initSession();
             expect((restored.oauthProvider as any).clientMetadataUrl).toBe(clientMetadataUrl);
         });
 
@@ -407,7 +407,7 @@ test.describe('McpClient', () => {
                 callbackUrl: 'https://app.local/auth/callback',
                 clientMetadataUrl,
             });
-            await (client as any).ensureSession();
+            await (client as any).initSession();
 
             const res = await auth(client.oauthProvider as any, { serverUrl, fetchFn: mockFetch as any });
             expect(res).toBe('REDIRECT');
@@ -467,7 +467,7 @@ test.describe('McpClient', () => {
                 callbackUrl: 'https://app.local/auth/callback',
                 clientMetadataUrl,
             });
-            await (client as any).ensureSession();
+            await (client as any).initSession();
 
             const res = await auth(client.oauthProvider as any, { serverUrl, fetchFn: mockFetch as any });
             expect(res).toBe('REDIRECT');
@@ -526,7 +526,7 @@ test.describe('McpClient', () => {
                     client_secret: 'supplied-client-secret',
                 },
             });
-            await (client as any).ensureSession();
+            await (client as any).initSession();
 
             const res = await auth(client.oauthProvider as any, { serverUrl, fetchFn: mockFetch as any });
             expect(res).toBe('REDIRECT');
@@ -558,7 +558,7 @@ test.describe('McpClient', () => {
                 },
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             const transport = (client as any).getTransport('streamable-http');
 
             expect((transport as any)._requestInit?.headers).toEqual({
@@ -583,7 +583,7 @@ test.describe('McpClient', () => {
                 },
             });
 
-            await (client as any).ensureSession();
+            await (client as any).initSession();
             const transport = (client as any).getTransport('streamable-http');
 
             expect((transport as any)._requestInit?.headers).toEqual({

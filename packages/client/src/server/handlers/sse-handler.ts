@@ -396,6 +396,7 @@ export class SSEConnectionManager {
         createdAt:   s.createdAt,
         updatedAt:   s.updatedAt ?? s.createdAt,
         status:      s.status ?? 'auth_required',
+        error:       s.error ?? null,
         enabled:     s.enabled ?? true,
         protocolVersion: s.serverOptions?.transport?.protocolVersion ?? null,
         discoverResult: s.serverOptions?.discoverResult ?? null,

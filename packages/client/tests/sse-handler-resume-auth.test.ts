@@ -80,7 +80,7 @@ test.describe('SSEConnectionManager connect duplicate handling', () => {
       serverOptions: { transport: { type: 'streamable-http' } },
       createdAt: Date.now(),
       status: 'error',
-      metadata: { lastError: 'ECONNREFUSED' },
+      error: 'ECONNREFUSED',
     });
 
     const manager = new SSEConnectionManager(
@@ -175,7 +175,7 @@ test.describe('SSEConnectionManager connect duplicate handling', () => {
       expect(all).toHaveLength(1);
       expect(all[0].status).toBe('error');
       expect(all[0].expiresAt).toBeNull();
-      expect(all[0].metadata?.lastError).toContain('Method not found');
+      expect(all[0].error).toContain('Method not found');
     } finally {
       (McpClient.prototype as any).connect = originalConnect;
       (McpClient.prototype as any).discoverCapabilities = originalDiscoverCapabilities;

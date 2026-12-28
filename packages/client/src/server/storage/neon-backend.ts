@@ -29,12 +29,15 @@ type NeonSessionRow = {
     headers?: unknown;
     auth_url?: string | null;
     status?: SessionStatus | null;
+    error?: string | null;
+    runtime_state?: unknown;
     client_information?: unknown;
     tokens?: unknown;
     discovery_state?: unknown;
     code_verifier?: unknown;
     client_id?: string | null;
     oauth_state?: unknown;
+    dpop?: unknown;
     enabled?: boolean;
 };
 
@@ -94,12 +97,15 @@ export class NeonStorageBackend implements SessionStore {
             headers: decryptObject(row.headers),
             authUrl: row.auth_url ?? undefined,
             status: row.status ?? 'auth_required',
+            error: row.error ?? null,
+            runtimeState: (row.runtime_state as Session['runtimeState']) ?? undefined,
             clientInformation: decryptObject(row.client_information),
             tokens: decryptObject(row.tokens),
             discoveryState: decryptObject(row.discovery_state),
             codeVerifier: decryptObject(row.code_verifier),
             clientId: row.client_id ?? undefined,
             oauthState: row.oauth_state as Session['oauthState'],
+            dpop: decryptObject(row.dpop),
             enabled: row.enabled ?? true,
             metadata: (row as any).metadata ?? undefined,
         };
@@ -112,7 +118,8 @@ export class NeonStorageBackend implements SessionStore {
             'discoveryState' in data ||
             'codeVerifier' in data ||
             'clientId' in data ||
-            'oauthState' in data
+            'oauthState' in data ||
+            'dpop' in data
         );
     }
 
@@ -130,7 +137,7 @@ export class NeonStorageBackend implements SessionStore {
             'session_id', 'user_id', 'server_id', 'server_name',
             'server_url', 'server_options', 'callback_url',
             'created_at', 'updated_at', 'headers', 'auth_url',
-            'status', 'expires_at',
+            'status', 'expires_at', 'error', 'runtime_state',
         ];
         const values: unknown[] = [
             sessionId, userId, session.serverId, session.serverName,
@@ -138,6 +145,7 @@ export class NeonStorageBackend implements SessionStore {
             createdAt, updatedAt, encryptObject(session.headers),
             session.authUrl ?? null, status,
             expiresAt === null ? null : new Date(expiresAt).toISOString(),
+            session.error ?? null, session.runtimeState ?? null,
         ];
 
         if (session.metadata) {
@@ -180,6 +188,8 @@ export class NeonStorageBackend implements SessionStore {
             'status' in data ||
             'headers' in data ||
             'authUrl' in data ||
+            'error' in data ||
+            'runtimeState' in data ||
             'enabled' in data ||
             'metadata' in data
         );
@@ -203,6 +213,13 @@ export class NeonStorageBackend implements SessionStore {
             addSet('headers', encryptObject(updatedSession.headers));
             addSet('auth_url', updatedSession.authUrl ?? null);
             addSet('expires_at', expiresAt === null ? null : new Date(expiresAt).toISOString());
+
+            if ('error' in data) {
+                addSet('error', updatedSession.error ?? null);
+            }
+            if ('runtimeState' in data) {
+                addSet('runtime_state', updatedSession.runtimeState ?? null);
+            }
 
             if ('enabled' in data) {
                 addSet('enabled', updatedSession.enabled);
@@ -264,6 +281,9 @@ export class NeonStorageBackend implements SessionStore {
         if ('oauthState' in data) {
             addSet('oauth_state', data.oauthState ?? null);
         }
+        if ('dpop' in data) {
+            addSet('dpop', data.dpop == null ? null : encryptObject(data.dpop));
+        }
 
         setClauses.push('updated_at = now()');
 
@@ -284,7 +304,7 @@ export class NeonStorageBackend implements SessionStore {
         try {
             const selection = options?.includeCredentials
                 ? '*'
-                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
+                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, error, runtime_state, enabled, metadata';
 
             const rows = await this.sql.query(
                 `SELECT ${selection} FROM ${this.tableName} WHERE user_id = $1 AND session_id = $2`,
@@ -303,7 +323,7 @@ export class NeonStorageBackend implements SessionStore {
         try {
             const selection = options?.includeCredentials
                 ? '*'
-                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, enabled, metadata';
+                : 'session_id, user_id, server_id, server_name, server_url, server_options, callback_url, created_at, updated_at, expires_at, headers, auth_url, status, error, runtime_state, enabled, metadata';
 
             const conditions: string[] = ['user_id = $1'];
             const params: unknown[] = [userId];
@@ -342,7 +362,7 @@ export class NeonStorageBackend implements SessionStore {
     async getCredentials(userId: string, sessionId: string): Promise<SessionCredentials | null> {
         try {
             const rows = await this.sql.query(
-                `SELECT client_information, tokens, discovery_state, code_verifier, client_id, oauth_state
+                `SELECT client_information, tokens, discovery_state, code_verifier, client_id, oauth_state, dpop
                  FROM ${this.tableName} WHERE user_id = $1 AND session_id = $2`,
                 [userId, sessionId]
             ) as NeonSessionRow[];
@@ -358,6 +378,7 @@ export class NeonStorageBackend implements SessionStore {
                 codeVerifier: decryptObject(row.code_verifier),
                 clientId: row.client_id ?? undefined,
                 oauthState: row.oauth_state as SessionCredentials['oauthState'],
+                dpop: decryptObject(row.dpop),
             };
         } catch (error) {
             console.error('[NeonStorage] Failed to get credentials:', error);
@@ -410,7 +431,7 @@ export class NeonStorageBackend implements SessionStore {
         try {
             await this.sql.query(
                 `UPDATE ${this.tableName}
-                 SET client_information = null, tokens = null, code_verifier = null, client_id = null, oauth_state = null, updated_at = now()
+                 SET client_information = null, tokens = null, discovery_state = null, code_verifier = null, client_id = null, oauth_state = null, dpop = null, updated_at = now()
                  WHERE user_id = $1 AND session_id = $2`,
                 [userId, sessionId]
             );

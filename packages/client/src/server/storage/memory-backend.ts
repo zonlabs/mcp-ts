@@ -75,7 +75,7 @@ export class MemoryStorageBackend implements SessionStore {
         const session = this.sessions.get(sessionKey) || null;
         if (!session) return session;
         if (!options?.includeCredentials) {
-            const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState, ...sessionOnly } = session;
+            const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState, dpop, ...sessionOnly } = session;
             return sessionOnly as Session;
         }
         return session;
@@ -92,12 +92,12 @@ export class MemoryStorageBackend implements SessionStore {
         const session = this.sessions.get(sessionKey);
         if (!session) return null;
 
-        const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState } = session;
+        const { clientInformation, tokens, discoveryState, codeVerifier, codeVerifierChallenge, codeVerifierNonce, clientId, oauthState, dpop } = session;
         return {
             sessionId, userId,
             clientInformation, tokens, discoveryState, codeVerifier,
             codeVerifierChallenge, codeVerifierNonce,
-            clientId, oauthState,
+            clientId, oauthState, dpop,
         };
     }
 
@@ -111,6 +111,7 @@ export class MemoryStorageBackend implements SessionStore {
             codeVerifierNonce: null,
             clientId: null,
             oauthState: null,
+            dpop: null,
         });
     }
 

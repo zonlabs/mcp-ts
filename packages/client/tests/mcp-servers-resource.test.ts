@@ -243,14 +243,17 @@ test.describe('client.mcpServers API (v0-style)', () => {
       expect(srv.auth.config?.scopes).toEqual(['mcp:read', 'mcp:write']);
     }
 
-    // Verify secret is securely saved in storage credentials, not in metadata.oauthConfig
+    // Verify secret is securely saved in storage credentials, and public OAuth config lives in serverOptions
     const all = await testClient.storage.list(userId);
     const stored = all.find((s) => s.serverId === 'oauth_configured');
     expect(stored).toBeDefined();
     const creds = await testClient.storage.getCredentials(userId, stored!.sessionId);
     const session = await testClient.storage.get(userId, stored!.sessionId);
     expect(creds?.clientInformation?.client_secret || (session as any)?.clientInformation?.client_secret).toBe('secret_xyz_999');
-    expect(session?.metadata?.oauthConfig).not.toContain('secret_xyz_999');
+    expect(session?.metadata?.oauthConfig).toBeUndefined();
+    expect(session?.serverOptions?.clientMetadataUrl).toBe('https://myapp.com/oauth/client-metadata.json');
+    expect(session?.serverOptions?.scopes).toEqual(['mcp:read', 'mcp:write']);
+    expect(JSON.stringify(session?.serverOptions)).not.toContain('secret_xyz_999');
   });
 
   test('executes capability APIs: listTools, callTool, listPrompts, getPrompt, listResources, readResource, listResourceTemplates', async () => {

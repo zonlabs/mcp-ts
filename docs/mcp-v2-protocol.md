@@ -214,8 +214,8 @@ if (isInputRequiredResult(initial)) {
 
 - **`skipOfflineAccessConsentPrompt: true`** (persisted): Omits `prompt=consent` when requesting `offline_access` (unblocks Microsoft Entra ID `AADSTS90095`).
 - **`scopeForRefresh(tokens)`** (runtime-only): Sends an explicit `scope` on token refresh requests (unblocks Microsoft Entra ID `AADSTS90009`).
-- **`dpop`** (runtime-only): Accepts a `DpopSession` or factory function for RFC 9449 / SEP-1932 sender-constrained tokens.
-- **`maxAuthorizationRounds` / `resetAuthorizationRounds`**: Bounds repeated OAuth/step-up authorization rounds per scope set (default `3` within the sliding window `AUTHORIZATION_ROUNDS_WINDOW_MS`) via `AuthorizationTurns` and persisted `serverOptions.authorizationRounds`, failing fast instead of looping indefinitely.
+- **`dpop`** (runtime or durable): Accepts a `DpopSession`, factory function, or `true` (auto-generates and persists an encrypted JWK keypair in `credentials.dpop`) for RFC 9449 / SEP-1932 sender-constrained tokens.
+- **`maxAuthorizationRounds` / `resetAuthorizationRounds`**: Bounds repeated OAuth/step-up authorization rounds per scope set (default `3` within the sliding window `AUTHORIZATION_ROUNDS_WINDOW_MS`) via `AuthorizationTurns` and persisted `session.runtimeState.authorizationRounds`, failing fast instead of looping indefinitely.
 
 ## Skills over MCP (SEP-2640)
 
