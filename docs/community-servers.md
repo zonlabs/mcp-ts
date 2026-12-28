@@ -93,6 +93,7 @@ To add a third-party MCP server, open a PR that adds **one `<Accordion>` entry**
     - **Docs:** [MartLLM MCP Docs](https://martllm.com/docs/mcp) · [API Keys](https://martllm.com/dashboard/keys)
     - **Notes:** Tools that make something spend the prepaid balance behind the key or sign-in. Prompts and supplied files are sent to MartLLM and the model provider that serves the request.
   </Accordion>
+
   <Accordion title="Grades.com — Review management for businesses">
     - **Description:** Read and search a business's reviews from every connected review site and location, draft replies, send review requests and see what AI assistants say about the business. Works for one business, multi-location brands and agencies.
     - **Endpoint:** `https://mcp.grades.com/mcp`
