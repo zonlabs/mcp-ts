@@ -2,7 +2,9 @@ import type { McpConnectionState } from '../../shared/events';
 import type { SessionInfo } from '../../shared/types';
 
 export function getInitialConnectionState(status: SessionInfo['status']): McpConnectionState {
-    return status === 'active' ? 'VALIDATING' : 'DISCONNECTED';
+    if (status === 'active') return 'VALIDATING';
+    if (status === 'error') return 'FAILED';
+    return 'DISCONNECTED';
 }
 
 export function isTransientReconnectState(state: McpConnectionState): boolean {

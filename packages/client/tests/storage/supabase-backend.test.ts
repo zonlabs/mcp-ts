@@ -61,6 +61,7 @@ function createMockSupabaseClient() {
                 },
                 eq:  (k: string, v: any) => { filters.push(row => row[k] === v);  return chain; },
                 neq: (k: string, v: any) => { filters.push(row => row[k] !== v);  return chain; },
+                in:  (k: string, values: any[]) => { filters.push(row => values.includes(row[k])); return chain; },
                 not: (k: string, op: string, v: any) => {
                     if (op === 'is' && v === null) {
                         filters.push(row => row[k] !== null && row[k] !== undefined);

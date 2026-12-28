@@ -66,6 +66,123 @@ test.describe('SSEConnectionManager connect duplicate handling', () => {
     }
   });
 
+  test('reconnects errored duplicate session instead of throwing duplicate error', async () => {
+    const storage = new MemoryStorageBackend();
+    _setStorageInstanceForTesting(storage);
+
+    await storage.create({
+      sessionId: 'existing-error',
+      userId: 'user-error',
+      serverId: 'srv-error',
+      serverName: 'Errored Server',
+      serverUrl: 'https://example.com/mcp-error',
+      callbackUrl: 'https://app.local/oauth/callback',
+      serverOptions: { transport: { type: 'streamable-http' } },
+      createdAt: Date.now(),
+      status: 'error',
+      metadata: { lastError: 'ECONNREFUSED' },
+    });
+
+    const manager = new SSEConnectionManager(
+      { userId: 'user-error' },
+      () => { }
+    );
+
+    const originalConnect = (McpClient.prototype as any).connect;
+    const originalDiscoverCapabilities = (McpClient.prototype as any).discoverCapabilities;
+    let reconnectedSessionId: string | null = null;
+    let resetRoundsFlag: boolean | undefined;
+
+    (McpClient.prototype as any).connect = async function () {
+      reconnectedSessionId = (this as any).config.sessionId;
+      resetRoundsFlag = (this as any).config.resetAuthorizationRounds;
+    };
+    (McpClient.prototype as any).discoverCapabilities = async function () {
+      return { tools: [], prompts: [], resources: [], resourceTemplates: [] };
+    };
+
+    try {
+      const response = await manager.handleRequest({
+        id: '1b',
+        method: 'connect',
+        params: {
+          serverId: 'srv-error',
+          serverName: 'Errored Server',
+          serverUrl: 'https://example.com/mcp-error',
+          callbackUrl: 'https://app.local/oauth/callback',
+        },
+      } as any);
+
+      expect((response as any).error).toBeUndefined();
+      expect((response as any).result).toEqual({
+        sessionId: 'existing-error',
+        success: true,
+      });
+      expect(reconnectedSessionId).toBe('existing-error');
+      expect(resetRoundsFlag).toBe(true);
+    } finally {
+      (McpClient.prototype as any).connect = originalConnect;
+      (McpClient.prototype as any).discoverCapabilities = originalDiscoverCapabilities;
+      manager.dispose();
+    }
+  });
+
+  test('marks active session as error when capability discovery fails after connect', async () => {
+    const storage = new MemoryStorageBackend();
+    _setStorageInstanceForTesting(storage);
+
+    const manager = new SSEConnectionManager(
+      { userId: 'user-disc-fail' },
+      () => { }
+    );
+
+    const originalConnect = (McpClient.prototype as any).connect;
+    const originalDiscoverCapabilities = (McpClient.prototype as any).discoverCapabilities;
+
+    (McpClient.prototype as any).connect = async function () {
+      const sessionId = (this as any).config.sessionId;
+      await storage.create({
+        sessionId,
+        userId: 'user-disc-fail',
+        serverId: 'srv-disc-fail',
+        serverName: 'Discovery Fail Server',
+        serverUrl: 'https://example.com/mcp-disc-fail',
+        callbackUrl: 'https://app.local/oauth/callback',
+        serverOptions: { transport: { type: 'streamable-http' } },
+        createdAt: Date.now(),
+        status: 'active',
+      });
+    };
+    (McpClient.prototype as any).discoverCapabilities = async function () {
+      throw new Error('Error POSTing to endpoint: Method not found');
+    };
+
+    try {
+      const response = await manager.handleRequest({
+        id: '1c',
+        method: 'connect',
+        params: {
+          serverId: 'srv-disc-fail',
+          serverName: 'Discovery Fail Server',
+          serverUrl: 'https://example.com/mcp-disc-fail',
+          callbackUrl: 'https://app.local/oauth/callback',
+        },
+      } as any);
+
+      expect((response as any).error?.message).toContain('Method not found');
+
+      const all = await storage.list('user-disc-fail');
+      expect(all).toHaveLength(1);
+      expect(all[0].status).toBe('error');
+      expect(all[0].expiresAt).toBeNull();
+      expect(all[0].metadata?.lastError).toContain('Method not found');
+    } finally {
+      (McpClient.prototype as any).connect = originalConnect;
+      (McpClient.prototype as any).discoverCapabilities = originalDiscoverCapabilities;
+      manager.dispose();
+    }
+  });
+
   test('still throws duplicate error for already active sessions', async () => {
     const storage = new MemoryStorageBackend();
     _setStorageInstanceForTesting(storage);

@@ -398,6 +398,7 @@ export class SupabaseStorageBackend implements SessionStore {
             .delete()
             .not('expires_at', 'is', null)
             .neq('status', 'active')
+            .neq('status', 'error')
             .lt('expires_at', new Date().toISOString());
 
         if (transientError) {
@@ -408,7 +409,7 @@ export class SupabaseStorageBackend implements SessionStore {
         const { error: dormantError } = await this.supabase
             .from('mcp_sessions')
             .delete()
-            .eq('status', 'active')
+            .in('status', ['active', 'error'])
             .lt('updated_at', dormantCutoff);
 
         if (dormantError) {

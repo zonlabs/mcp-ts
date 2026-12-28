@@ -484,11 +484,11 @@ export function useMcp(options: UseMcpOptions): McpClient {
       const result = await clientRef.current.listSessions();
       const sessions = result.sessions || [];
 
-      // Initialize connections (only active sessions; pending OAuth sessions are not restored on reload)
+      // Initialize connections (active + errored sessions; pending OAuth sessions are not restored on reload)
       if (isMountedRef.current) {
         setConnections(
           sessions
-            .filter((s: SessionInfo) => s.status === 'active')
+            .filter((s: SessionInfo) => s.status === 'active' || s.status === 'error')
             .map((s: SessionInfo) => ({
               sessionId: s.sessionId,
               serverId: s.serverId ?? 'unknown',
@@ -496,6 +496,7 @@ export function useMcp(options: UseMcpOptions): McpClient {
               serverUrl: s.serverUrl,
               transport: s.transport,
               state: getInitialConnectionState(s.status),
+              error: s.status === 'error' ? (s.metadata?.lastError || 'Connection failed') : undefined,
               createdAt: new Date(s.createdAt ?? Date.now()),
               updatedAt: new Date(s.updatedAt ?? s.createdAt ?? Date.now()),
               enabled: s.enabled,

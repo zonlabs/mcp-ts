@@ -415,9 +415,10 @@ export class SSEConnectionManager {
     const session = await this.requireSession(params.sessionId);
     this.sendEvent(validatingStateEvent(params.sessionId, session));
 
+    let client: McpClient | undefined;
     try {
       const metadata = await this.getResolvedClientMetadata();
-      const client = this.restoreClient(session, metadata);
+      client = this.restoreClient(session, metadata);
       this.attachClientEvents(client);
 
       await client.connect();
@@ -432,6 +433,9 @@ export class SSEConnectionManager {
         discoverResult: client.getDiscoverResult() ?? null,
       };
     } catch (error) {
+      if (client) {
+        await client.persistConnectionFailure(error instanceof Error ? error.message : 'Connection failed');
+      }
       this.sendEvent(connectionErrorEvent(params.sessionId, session.serverId, error, 'validation'));
       throw error;
     }
@@ -479,6 +483,9 @@ export class SSEConnectionManager {
         const client = this.restoreClient(existing, metadata);
         this.cacheClient(existing.sessionId, client);
         return this.connectAndDiscover(client, existing.sessionId, serverId);
+      }
+      if (existing.status === 'error') {
+        return this.reconnect(params);
       }
       throw new Error(
         `Connection already exists for server: ${existing.serverUrl ?? existing.serverId} (${existing.serverName})`,
@@ -978,6 +985,7 @@ export class SSEConnectionManager {
         return { sessionId, success: true };
       }
 
+      await client.persistConnectionFailure(error instanceof Error ? error.message : 'Connection failed');
       this.sendEvent(connectionErrorEvent(sessionId, serverId, error, 'connection'));
       this.clients.delete(sessionId);
       throw error;

@@ -95,7 +95,7 @@ test.describe('Session Lifecycle Management', () => {
         await expect(mockStorage.get(userId, sessionId)).resolves.toBeNull();
     });
 
-    test('Scenario 2b: Generic reconnect error preserves active session credentials', async () => {
+    test('Scenario 2b: Generic reconnect error preserves credentials and marks active session as error', async () => {
         const client = new McpClient({
             userId,
             sessionId,
@@ -131,6 +131,51 @@ test.describe('Session Lifecycle Management', () => {
 
         await expect(client.connect()).rejects.toThrow('ECONNREFUSED');
         expect(deleteSessionCalled).toBe(false);
+
+        const session = await mockStorage.get(userId, sessionId);
+        expect(session?.status).toBe('error');
+        expect(session?.expiresAt).toBeNull();
+        expect(session?.metadata?.lastError).toBe('ECONNREFUSED');
+    });
+
+    test('Scenario 2c: Reconnecting an errored session promotes it back to active and clears lastError', async () => {
+        await mockStorage.create({
+            sessionId,
+            userId,
+            serverId,
+            serverUrl,
+            callbackUrl,
+            serverOptions: { transport: { type: 'streamable-http' } },
+            createdAt: Date.now(),
+            status: 'error',
+            metadata: { lastError: 'ECONNREFUSED', catalogServerId: 'cat-1' },
+        });
+
+        const existing = await mockStorage.get(userId, sessionId);
+        const client = new McpClient({
+            userId,
+            sessionId,
+            serverId,
+            serverUrl,
+            callbackUrl,
+            session: existing ?? undefined,
+            metadata: existing?.metadata,
+        });
+
+        (client as any).ensureSession = async function() {
+            this.oauthProvider = {
+                tokens: async () => ({ access_token: 'valid' })
+            };
+        };
+        (client as any).tryConnect = async () => ({ transport: 'streamable-http' });
+
+        await client.connect();
+
+        const session = await mockStorage.get(userId, sessionId);
+        expect(session?.status).toBe('active');
+        expect(session?.expiresAt).toBeNull();
+        expect(session?.metadata?.lastError).toBe('');
+        expect(session?.metadata?.catalogServerId).toBe('cat-1');
     });
 
     test('Scenario 3: Terminal Auth Failure (no URL) removes session', async () => {

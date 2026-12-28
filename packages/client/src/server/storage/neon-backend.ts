@@ -469,12 +469,12 @@ export class NeonStorageBackend implements SessionStore {
                 `DELETE FROM ${this.tableName}
                  WHERE expires_at IS NOT NULL
                    AND expires_at < $1
-                   AND status <> 'active'`,
+                   AND status NOT IN ('active', 'error')`,
                 [new Date().toISOString()]
             );
             await this.sql.query(
                 `DELETE FROM ${this.tableName}
-                 WHERE status = 'active' AND updated_at < $1`,
+                 WHERE status IN ('active', 'error') AND updated_at < $1`,
                 [new Date(Date.now() - DORMANT_SESSION_EXPIRATION_MS).toISOString()]
             );
         } catch (error) {

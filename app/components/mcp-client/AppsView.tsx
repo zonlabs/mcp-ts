@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect } from "react";
-import { Search, Plus, ShieldCheck, Loader2, Trash2 } from "lucide-react";
+import { Search, Plus, ShieldCheck, Loader2, Trash2, RotateCw, AlertCircle } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { McpServer } from "@/types/mcp";
 import { UserSession } from "@/components/providers/AuthProvider";
@@ -40,7 +40,7 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
     if (q) setSearchQuery(q);
   }, [searchParams]);
 
-  const { connections } = useMcpContext();
+  const { connections, reconnect } = useMcpContext();
   const { userServers, refetch: refetchUserServers } = useUserServers();
 
   // Fetch servers from API — search is sent server-side
@@ -48,12 +48,12 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
     search: searchQuery,
   });
 
-  // Connected apps count
+  // Connected & failed apps shown in the Connected tab so users can inspect/reconnect failing servers
   const connectedApps = useMemo((): McpServer[] => {
     const seen = new Map<string, McpServer>();
 
     for (const conn of connections) {
-      if (conn.state !== "READY") continue;
+      if (conn.state === "DISCONNECTED") continue;
 
       const catalogServerId = conn.metadata?.catalogServerId;
       const navId = catalogServerId || conn.serverId || conn.sessionId;
@@ -63,14 +63,14 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
         servers.find((s) => s.id === conn.serverId);
 
       const entry: McpServer = matchedServer
-        ? { ...matchedServer, id: navId }
+        ? { ...matchedServer, id: navId, connectionStatus: conn.state }
         : {
             id: navId,
             name: conn.serverName || "MCP Server",
             url: conn.serverUrl || undefined,
             transport: conn.transport || "streamable-http",
             tools: (conn.tools as any[]) ?? [],
-            connectionStatus: "READY",
+            connectionStatus: conn.state,
             headers: (conn as any).headers ?? (conn.metadata as any)?.headers,
             isPublic: true,
             requiresOauth2: false,
@@ -128,9 +128,15 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
               {activeTab === "my-apps" && (
                 <span className="ml-1.5 text-muted-foreground/60">· {userServers.length} custom apps</span>
               )}
-              {activeTab === "connected" && (
-                <span className="ml-1.5 text-muted-foreground/60">· {connectedApps.length} connected</span>
-              )}
+              {activeTab === "connected" && (() => {
+                const failedCount = connectedApps.filter((a) => a.connectionStatus?.toUpperCase() === "FAILED").length;
+                const readyCount = connectedApps.length - failedCount;
+                return (
+                  <span className="ml-1.5 text-muted-foreground/60">
+                    · {readyCount} connected{failedCount > 0 ? `, ${failedCount} failed` : ""}
+                  </span>
+                );
+              })()}
             </p>
           </div>
 
@@ -316,6 +322,49 @@ export function AppsView({ userSession, onSelectApp, onAction, onDeleteApp, onAd
                         <div className="flex items-center gap-1 text-[11px] font-mono text-emerald-500 border border-emerald-500/40 px-2 py-0.5 rounded-sm">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                           <span>Active</span>
+                        </div>
+                      ) : connStatus === "FAILED" ? (
+                        <div className="flex items-center gap-1.5">
+                          <SimpleTooltip content={stored?.error || stored?.metadata?.lastError || "Connection failed"}>
+                            <div className="flex items-center gap-1 text-[11px] font-mono text-destructive border border-destructive/40 px-2 py-0.5 rounded-sm">
+                              <AlertCircle className="size-3 shrink-0" />
+                              <span>Failed</span>
+                            </div>
+                          </SimpleTooltip>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={connectingId === app.id}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              setConnectingId(app.id);
+                              try {
+                                const targetUrl = app.url || stored?.serverUrl;
+                                if (!targetUrl) {
+                                  throw new Error("Server URL is required to reconnect");
+                                }
+                                const callbackUrl = `${window.location.origin}/auth/callback/success`;
+                                await reconnect({
+                                  serverId: stored?.serverId || app.id,
+                                  serverName: app.name,
+                                  serverUrl: targetUrl,
+                                  transport: (app.transport || stored?.transport)
+                                    ? { type: (app.transport || stored?.transport) as "sse" | "streamable-http" }
+                                    : undefined,
+                                  callbackUrl,
+                                });
+                                toast.success(`${app.name} reconnected successfully`);
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : `Failed to reconnect ${app.name}`);
+                              } finally {
+                                setConnectingId(null);
+                              }
+                            }}
+                            className="h-7 px-2.5 text-xs border-border hover:bg-accent font-medium rounded-sm inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCw className={cn("size-3", connectingId === app.id && "animate-spin")} />
+                            <span>Reconnect</span>
+                          </Button>
                         </div>
                       ) : connStatus === "AUTHENTICATING" ? (
                         <Button

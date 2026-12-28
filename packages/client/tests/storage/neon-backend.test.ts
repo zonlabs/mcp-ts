@@ -211,16 +211,17 @@ function createMockNeonSql() {
             const [expiresAt] = params;
             sessions = sessions.filter((row) => (
                 row.status === 'active' ||
+                row.status === 'error' ||
                 row.expires_at === null ||
                 new Date(row.expires_at).getTime() >= new Date(expiresAt as string).getTime()
             ));
             return [];
         }
 
-        if (normalized.startsWith("delete from public.mcp_sessions where status = 'active'")) {
+        if (normalized.startsWith("delete from public.mcp_sessions where status in ('active', 'error')")) {
             const [updatedAt] = params;
             sessions = sessions.filter((row) => (
-                row.status !== 'active' ||
+                (row.status !== 'active' && row.status !== 'error') ||
                 new Date(row.updated_at).getTime() >= new Date(updatedAt as string).getTime()
             ));
             return [];

@@ -6,11 +6,11 @@ import {
 import type { Session, SessionStatus } from './types.js';
 
 export function resolveSessionExpiresAt(status: SessionStatus = 'auth_required', referenceTime = Date.now()): number | null {
-    return status === 'active' ? null : referenceTime + STATE_EXPIRATION_MS;
+    return status === 'active' || status === 'error' ? null : referenceTime + STATE_EXPIRATION_MS;
 }
 
 export function resolveSessionRedisTtlSeconds(session: Pick<Session, 'status'>): number {
-    return session.status === 'active'
+    return session.status === 'active' || session.status === 'error'
         ? DORMANT_SESSION_EXPIRATION_SECONDS
         : Math.floor(STATE_EXPIRATION_MS / 1000);
 }
@@ -25,7 +25,7 @@ export function normalizeNewSession(session: Session, now = Date.now()): Session
         status,
         createdAt,
         updatedAt,
-        expiresAt: resolveSessionExpiresAt(status, status === 'active' ? updatedAt : createdAt),
+        expiresAt: resolveSessionExpiresAt(status, status === 'active' || status === 'error' ? updatedAt : createdAt),
     };
 }
 
@@ -53,7 +53,7 @@ export function normalizeStoredSession(session: Session): Session {
     const createdAt = session.createdAt || Date.now();
     const updatedAt = session.updatedAt ?? createdAt;
     const status = session.status ?? 'auth_required';
-    const expiresAt = status === 'active'
+    const expiresAt = status === 'active' || status === 'error'
         ? null
         : session.expiresAt ?? resolveSessionExpiresAt(status, createdAt);
 
@@ -69,7 +69,7 @@ export function normalizeStoredSession(session: Session): Session {
 export function isSessionExpired(session: Session, now = Date.now()): boolean {
     const hydrated = normalizeStoredSession(session);
 
-    if (hydrated.status === 'active') {
+    if (hydrated.status === 'active' || hydrated.status === 'error') {
         return hydrated.updatedAt !== undefined &&
             hydrated.updatedAt < now - DORMANT_SESSION_EXPIRATION_MS;
     }

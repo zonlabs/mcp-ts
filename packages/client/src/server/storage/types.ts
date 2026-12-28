@@ -80,7 +80,7 @@ export interface Session {
      * Session status marker used for lifecycle cleanup and UI derivation:
      * - active: authorized and restorable
      * - auth_required: awaiting OAuth or re-authentication (expires after STATE_EXPIRATION_MS)
-     * - error: last connection/auth attempt failed (expires after STATE_EXPIRATION_MS)
+     * - error: last connection/auth attempt failed (retained until reconnected or dormant cleanup)
      */
     status?: SessionStatus;
     /** When false, the session is excluded from agent tool discovery and RPC access. Defaults to true. */

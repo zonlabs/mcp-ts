@@ -1038,8 +1038,16 @@ export class McpClient implements BaseClient, BaseClientProvider {
     }
 
     const storedOptions = this.getStoredServerOptions();
+    const shouldClearLastError =
+      status === 'active' &&
+      (this._persistedStatus === 'error' ||
+        Boolean(this.config.metadata?.lastError) ||
+        Boolean(this.config.session?.metadata?.lastError));
+    const sessionMetadata = shouldClearLastError
+      ? { ...(this.config.metadata ?? this.config.session?.metadata ?? {}), lastError: '' }
+      : this.config.metadata;
     if (this.config.session) {
-      if (status === 'active' && this._persistedStatus === 'active') {
+      if (status === 'active' && this._persistedStatus === 'active' && !shouldClearLastError) {
         const currentOptions = this.config.serverOptions;
         const unchanged =
           currentOptions &&
@@ -1061,10 +1069,14 @@ export class McpClient implements BaseClient, BaseClientProvider {
       }
       await this._store.update(this.config.userId, this.config.sessionId, {
         ...this.storageSession,
+        ...(sessionMetadata !== undefined ? { metadata: sessionMetadata } : {}),
         serverOptions: storedOptions,
         status,
       });
       this.config.serverOptions = storedOptions;
+      if (shouldClearLastError) {
+        this.config.metadata = sessionMetadata;
+      }
       this._persistedStatus = status;
       return;
     }
@@ -1073,17 +1085,22 @@ export class McpClient implements BaseClient, BaseClientProvider {
     if (!existing) {
       await this._store.create({
         ...this.storageSession,
+        ...(sessionMetadata !== undefined ? { metadata: sessionMetadata } : {}),
         serverOptions: storedOptions,
         status,
       });
     } else {
       await this._store.update(this.config.userId, this.config.sessionId, {
         ...this.storageSession,
+        ...(sessionMetadata !== undefined ? { metadata: sessionMetadata } : {}),
         serverOptions: storedOptions,
         status,
       });
     }
     this.config.serverOptions = storedOptions;
+    if (shouldClearLastError) {
+      this.config.metadata = sessionMetadata;
+    }
     this._persistedStatus = status;
   }
 
@@ -1096,6 +1113,37 @@ export class McpClient implements BaseClient, BaseClientProvider {
       await this._store.delete(this.config.userId, this.config.sessionId);
     } catch {
       // Best effort only: preserve the original connection/auth error.
+    }
+  }
+
+  /**
+   * Persists a connection/auth/discovery failure on an existing active or errored session
+   * so it stops showing as `active` while preserving credentials for reconnect.
+   * Transient pending/new sessions are removed when `deleteTransient` is true.
+   */
+  async persistConnectionFailure(errorMessage: string, deleteTransient = false): Promise<void> {
+    try {
+      const existingSession = await this._store.get(this.config.userId, this.config.sessionId);
+      if (existingSession && (existingSession.status === 'active' || existingSession.status === 'error')) {
+        if (existingSession.status === 'error' && existingSession.metadata?.lastError === errorMessage) {
+          this._persistedStatus = 'error';
+          return;
+        }
+        const nextMetadata = {
+          ...(existingSession.metadata ?? {}),
+          lastError: errorMessage,
+        };
+        await this._store.update(this.config.userId, this.config.sessionId, {
+          status: 'error',
+          metadata: nextMetadata,
+        });
+        this.config.metadata = nextMetadata;
+        this._persistedStatus = 'error';
+      } else if (deleteTransient) {
+        await this._store.delete(this.config.userId, this.config.sessionId);
+      }
+    } catch {
+      // Best effort only: preserve the original connection error.
     }
   }
 
@@ -1279,6 +1327,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
           const message = 'The server still answers 401 after a completed authorization';
           this.emitError(message, 'auth');
           this.emitStateChange('FAILED');
+          await this.persistConnectionFailure(message, false);
           throw new Error(message);
         }
 
@@ -1293,6 +1342,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
           const message = authorizationExhaustedMessage(roundDecision.rounds, roundDecision.scope);
           this.emitError(message, 'auth');
           this.emitStateChange('FAILED');
+          await this.persistConnectionFailure(message, false);
           throw new Error(message);
         }
         this._authorizationRounds = roundDecision.rounds;
@@ -1331,16 +1381,9 @@ export class McpClient implements BaseClient, BaseClientProvider {
       this.emitError(errorMessage, 'connection');
       this.emitStateChange('FAILED');
 
-      // Remove transient sessions that failed before becoming restorable.
-      // Existing active sessions may still hold usable credentials for reconnect.
-      try {
-        const existingSession = await this._store.get(this.config.userId, this.config.sessionId);
-        if (!existingSession || existingSession.status !== 'active') {
-          await this._store.delete(this.config.userId, this.config.sessionId);
-        }
-      } catch {
-        // Best effort only: preserve the original connection error.
-      }
+      // Preserve existing active/errored sessions (marking them as `error` with lastError)
+      // while removing transient pending sessions that failed before becoming restorable.
+      await this.persistConnectionFailure(errorMessage, true);
 
       throw error;
     }
@@ -1427,9 +1470,7 @@ export class McpClient implements BaseClient, BaseClientProvider {
       const msg = error instanceof Error ? error.message : 'Authentication failed';
       this.emitError(msg, 'auth');
       this.emitStateChange('FAILED');
-      if (!tokenExchanged && this._persistedStatus !== 'active') {
-        await this.deleteTransientSession();
-      }
+      await this.persistConnectionFailure(msg, !tokenExchanged);
       throw error;
     }
   }
