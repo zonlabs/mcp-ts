@@ -93,4 +93,15 @@ To add a third-party MCP server, open a PR that adds **one `<Accordion>` entry**
     - **Docs:** [MartLLM MCP Docs](https://martllm.com/docs/mcp) · [API Keys](https://martllm.com/dashboard/keys)
     - **Notes:** Tools that make something spend the prepaid balance behind the key or sign-in. Prompts and supplied files are sent to MartLLM and the model provider that serves the request.
   </Accordion>
+
+  <Accordion title="Grades.com — Review management for businesses">
+    - **Description:** Read and search a business's reviews from every connected review site and location, draft replies, send review requests and see what AI assistants say about the business. Works for one business, multi-location brands and agencies.
+    - **Endpoint:** `https://mcp.grades.com/mcp`
+    - **Transport:** Streamable HTTP
+    - **Auth:** OAuth 2.1 (DCR with PKCE) or Bearer API key
+    - **Access & Pricing:** Paid plans (Starter $29 per location a month, Pro $149 and Premium $399 a month), 14-day free trial. A Grades.com account is required.
+    - **Key Tools:** `company_list`, `review_list`, `review_search`, `review_stats`, `draft_reply`, `reply_review`, `review_request_send`
+    - **Docs:** [Grades.com Reviews MCP](https://www.grades.com/developers/mcp) · [Connection guide](https://github.com/smart-sites/grades-reviews-mcp) · [API Keys](https://my.grades.com/connect)
+    - **Notes:** Tools that post a reply, send a review request (an email or text to a real customer) or file a report return a preview first and act only after the user confirms. Review text and customer contact details are processed by Grades.com.
+  </Accordion>
 </AccordionGroup>
